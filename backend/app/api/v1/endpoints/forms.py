@@ -1,0 +1,449 @@
+"""在线表单端点（8 个，Phase 18/20 表单引擎与 PDF 归档）。
+
+**不新增权限码**：目录全员可读；填报/保存沿用「负责人本人或 `task:manage`」
+（服务层 `_ensure_edit_rights`）；查看复用任务数据范围（`task:review` 审核人天然在范围内）。
+可编辑性由**任务项状态**派生：`pending/overdue/rejected` 可改，`submitted/reviewing/completed`
+锁定（服务层 409）。PDF 生成（Phase 20）要求任务项已 `completed`（审核通过），
+仅 `task:review` 持有者可生成且不得对本人负责项生成；成果不可变，同实例同版本幂等。
+
+静态路径 `/archive-forms/task-items/...`、`/archive-forms/instances/...`、
+`/archive-forms/revisions/...`、`/archive-forms/pdfs/...` 均带固定前缀段，
+与 `/archive-forms/{form_id}` 不冲突；写请求经路由级依赖校验 Origin 与 CSRF。
+"""
+
+from __future__ import annotations
+
+from io import BytesIO
+from typing import Any
+from urllib.parse import quote
+
+from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import StreamingResponse
+
+from app.api.deps import get_session
+from app.core.auth import (
+    Principal,
+    enforce_write_security,
+    get_current_principal,
+    require_permissions,
+)
+from app.core.errors import ErrorCode, bad_request
+from app.core.request import request_meta
+from app.core.response import ApiResponse, success
+from app.core.storage_drivers import get_storage_driver
+from app.schemas.forms import (
+    DraftSaveRequest,
+    DraftSaveResult,
+    FormDetailRead,
+    FormInstanceRead,
+    FormRead,
+    FormTopicRead,
+    FormTopicsUpdate,
+    InstanceForFormRequest,
+)
+from app.services import archive_service, form_pdf_service, form_service
+
+router = APIRouter(tags=["archive-forms"], dependencies=[Depends(enforce_write_security)])
+
+# Phase 23 阶段四 4.3：表格库读取改用 form:view（四角色均有；填报仍走「负责人本人或 form:fill」）
+_form_view_checker = require_permissions("form:view")
+# 阶段六 6.1：主题归属属配置中心结构管理（不新增权限码）
+_form_topic_manage_checker = require_permissions("archive_category:update")
+
+
+@router.get(
+    "/archive-forms",
+    response_model=ApiResponse[list[FormRead]],
+    summary="表单目录",
+    description="85 张纵表的目录；全员可读（不含敏感数据）。",
+)
+async def list_forms(
+    form_type: str | None = Query(None, max_length=20, description="按结构类型筛选"),
+    status: int | None = Query(None, ge=0, le=1),
+    keyword: str | None = Query(None, max_length=50, description="表名关键词"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_view_checker),
+) -> dict:
+    items = await form_service.list_forms(
+        session, form_type=form_type, status=status, keyword=keyword
+    )
+    return success([item.model_dump() for item in items])
+
+
+@router.get(
+    "/archive-forms/{form_id}/topics",
+    response_model=ApiResponse[list[FormTopicRead]],
+    summary="表的主题列表",
+    description="阶段六 6.1：表 ↔ 主题多对多；主题为栏目树顶层节点。",
+)
+async def list_form_topics(
+    form_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_view_checker),
+) -> dict:
+    items = await form_service.list_form_topics(session, form_id)
+    return success([item.model_dump() for item in items])
+
+
+@router.put(
+    "/archive-forms/{form_id}/topics",
+    response_model=ApiResponse[list[FormTopicRead]],
+    summary="替换表的主题集合",
+    description=(
+        "全量替换（配置中心结构管理）；主题必须为未删除的顶层栏目节点；写审计。"
+    ),
+)
+async def replace_form_topics(
+    form_id: int,
+    payload: FormTopicsUpdate,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_topic_manage_checker),
+) -> dict:
+    items = await form_service.replace_form_topics(
+        session,
+        principal=principal,
+        form_id=form_id,
+        topic_ids=payload.topic_ids,
+        meta=request_meta(request.scope),
+    )
+    return success([item.model_dump() for item in items])
+
+
+@router.get(
+    "/archive-forms/task-items/{task_item_id}/instance",
+    response_model=ApiResponse[FormInstanceRead],
+    summary="打开任务项的表单实例",
+    description=(
+        "不存在则按栏目绑定的表单自动创建并锁定当前启用版本；"
+        "栏目未配置在线表单返回 404（提示改走档案附件路径）。"
+    ),
+)
+async def open_instance(
+    task_item_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    data = await form_service.open_instance(session, principal=principal, task_item_id=task_item_id)
+    return success(data.model_dump())
+
+
+@router.get(
+    "/archive-forms/task-items/{task_item_id}/instances",
+    response_model=ApiResponse[list[FormInstanceRead]],
+    summary="任务项的全部在线表格实例",
+    description=(
+        "审核人 / 负责人查看任务项下所有表格实例（含选表多表、copies 多份），"
+        "仅供只读渲染，不会创建实例。"
+    ),
+)
+async def list_item_instances(
+    task_item_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    data = await form_service.list_item_instances(
+        session, principal=principal, task_item_id=task_item_id
+    )
+    return success([item.model_dump() for item in data])
+
+
+@router.post(
+    "/archive-forms/task-items/{task_item_id}/instance-for-form",
+    response_model=ApiResponse[FormInstanceRead],
+    summary="打开任务项上指定表的实例（6.6）",
+    description=(
+        "应提交清单 / 主题内自主选表：不存在则创建并锁定当前启用版本；"
+        "仅负责人本人或 form:fill，任务项须可编辑。"
+    ),
+)
+async def open_instance_for_form(
+    task_item_id: int,
+    payload: InstanceForFormRequest,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    data = await form_service.open_instance_for_form(
+        session, principal=principal, task_item_id=task_item_id, form_id=payload.form_id
+    )
+    return success(data.model_dump())
+
+
+@router.delete(
+    "/archive-forms/instances/{instance_id}",
+    response_model=ApiResponse[dict],
+    summary="删除空白在线表格实例",
+    description="只允许删除空白表：有内容 / 附件 / 归档成果，或被维护项引用的一律 400。",
+)
+async def delete_instance(
+    instance_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    await form_service.delete_empty_instance(
+        session, principal=principal, instance_id=instance_id
+    )
+    return success({"instance_id": instance_id, "deleted": True})
+
+
+@router.get(
+    "/archive-forms/instances/{instance_id}/siblings",
+    response_model=ApiResponse[list[FormInstanceRead]],
+    summary="同一档案下本人的全部在线表格实例",
+    description="只读返回本人同档案的全部表实例（供审核端 / 任务项查看 copies>1 的多份表）。",
+)
+async def list_instance_siblings(
+    instance_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    data = await form_service.list_instance_siblings(
+        session, principal=principal, instance_id=instance_id
+    )
+    return success([item.model_dump() for item in data])
+
+
+@router.get(
+    "/archive-forms/instances/{instance_id}",
+    response_model=ApiResponse[FormInstanceRead],
+    summary="读取填报实例",
+    description="实例内容 + 字段定义 + editable 标记（供审核人查看；复用任务数据范围）。",
+)
+async def get_instance(
+    instance_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    data = await form_service.get_instance(session, principal=principal, instance_id=instance_id)
+    return success(data.model_dump())
+
+
+@router.put(
+    "/archive-forms/instances/{instance_id}/draft",
+    response_model=ApiResponse[DraftSaveResult],
+    summary="保存草稿",
+    description=(
+        "宽松校验（类型/选项/行数上限）；任务项锁定状态（submitted/reviewing/completed）返回 409；"
+        "负责人本人或 task:manage 可保存。"
+    ),
+)
+async def save_draft(
+    instance_id: int,
+    payload: DraftSaveRequest,
+    request: Request,
+    archive_id: int | None = Query(None, ge=1),
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    _ = request_meta(request.scope)  # 草稿保存不写审计（避免日志放大），保留上下文接口一致性
+    data = await form_service.save_draft(
+        session,
+        principal=principal,
+        instance_id=instance_id,
+        payload=payload,
+        archive_id=archive_id,
+    )
+    return success(data.model_dump())
+
+
+@router.get(
+    "/archive-forms/pdfs/{pdf_id}/download",
+    summary="下载归档 PDF",
+    description="流式下发 `archive_form_pdf` 成果；文件名为档案化命名；复用任务数据范围。",
+)
+async def download_form_pdf(
+    pdf_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> StreamingResponse:
+    pdf, _instance = await form_pdf_service.pdf_for_download(
+        session, principal=principal, pdf_id=pdf_id
+    )
+    driver = get_storage_driver()
+
+    def _stream() -> Any:  # noqa: ANN202 - StreamingResponse 迭代器
+        yield from driver.open_stream(pdf.storage_path)
+
+    return StreamingResponse(
+        _stream(),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f'attachment; filename="{pdf.pdf_no}.pdf"'},
+    )
+
+
+@router.post(
+    "/archive-forms/instances/{instance_id}/pdf",
+    response_model=ApiResponse[dict],
+    summary="生成归档 PDF",
+    description=(
+        "任务项须已 completed（审核通过）；同实例同版本幂等返回已有成果；"
+        "仅 task:review 持有者可生成且不得对本人负责项生成。"
+    ),
+)
+async def generate_form_pdf(
+    instance_id: int,
+    request: Request,
+    force: bool = Query(False),
+    archive_id: int | None = Query(None, ge=1),
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    _ = request_meta(request.scope)
+    archive = None
+    if archive_id is not None:
+        archive = await archive_service.ensure_can_edit_archive(
+            session, principal=principal, archive_id=archive_id
+        )
+        instance, _form, _version, _item, _data = await form_service._load_instance(  # noqa: SLF001
+            session, instance_id
+        )
+        if archive.task_item_id is None:
+            if instance.archive_id != archive.id:
+                raise bad_request("档案与表格实例不匹配", ErrorCode.INVALID_PARAMETER)
+        elif archive.task_item_id != instance.task_item_id:
+            raise bad_request("档案与表格实例不匹配", ErrorCode.INVALID_PARAMETER)
+        force = True
+    pdf = await form_pdf_service.generate_pdf(
+        session, principal=principal, instance_id=instance_id, force=force
+    )
+    if archive is not None:
+        await archive_service.attach_form_pdf_to_archive(
+            session, archive=archive, pdf=pdf, principal=principal
+        )
+    await session.commit()
+    return success(form_pdf_service.pdf_read(pdf))
+
+
+@router.get(
+    "/archive-forms/instances/{instance_id}/pdf",
+    response_model=ApiResponse[list[dict]],
+    summary="实例的归档件（按当前内容渲染的视图）",
+    description=(
+        "**Phase 129**：默认返回 1 条**虚拟视图项**（`virtual=true`，无存储对象、不占编号）；"
+        "`include_history=true` 时**追加**存量的 `archive_form_pdf` 成果（默认不显示、可查）。"
+    ),
+)
+async def list_form_pdfs(
+    instance_id: int,
+    include_history: bool = Query(False, description="是否附带存量成果（149 条那批）"),
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    items = await form_pdf_service.list_pdfs(
+        session, principal=principal, instance_id=instance_id, include_history=include_history
+    )
+    return success(items)
+
+
+@router.get(
+    "/archive-forms/instances/{instance_id}/pdf/render",
+    summary="预览归档件（按当前内容即时渲染）",
+    description=(
+        "**Phase 129 读路径**：按当前内容渲染并**内联**返回，**不落** `archive_file` / "
+        "`archive_version` / `archive_form_pdf`，也不写存储对象；产物只进 Redis 缓存。"
+        "首次约 5s（含 soffice 转换），命中缓存毫秒返回。"
+    ),
+)
+async def render_form_pdf_inline(
+    instance_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> StreamingResponse:
+    content, file_name, _hit = await form_pdf_service.render_instance_pdf(
+        session, principal=principal, instance_id=instance_id
+    )
+    return StreamingResponse(
+        BytesIO(content),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(file_name)}"},
+    )
+
+
+@router.get(
+    "/archive-forms/instances/{instance_id}/pdf/download",
+    summary="下载归档件（按当前内容即时渲染）",
+    description="与 `/pdf/render` 同源，区别只在 `Content-Disposition: attachment`（落盘）。",
+)
+async def download_form_pdf_rendered(
+    instance_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> StreamingResponse:
+    content, file_name, _hit = await form_pdf_service.render_instance_pdf(
+        session, principal=principal, instance_id=instance_id
+    )
+    return StreamingResponse(
+        BytesIO(content),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(file_name)}"},
+    )
+
+
+@router.get(
+    "/archive-forms/revisions/{revision_id}/pdf/render",
+    summary="预览历史版本（按该版本内容快照即时渲染）",
+    description=(
+        "**Phase 134 读路径**：按 `archive_revision.content_json`（该版本的**内容快照**，"
+        "不是当前内容）渲染并**内联**返回，**不落** `archive_file` / `archive_version` / "
+        "`archive_form_pdf`，也不写存储对象；产物只进 Redis 缓存。"
+        "材料级版本单段渲染；档案级（聚合）版本逐实例分段后在 **DOCX 层合并**、只转一次 PDF。"
+        "权限沿用既有一族判据（材料级 `can_read_entry`、档案级 `_archive_revision_read_ok`）。"
+    ),
+)
+async def render_revision_pdf_inline(
+    revision_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> StreamingResponse:
+    content, file_name, _hit = await form_pdf_service.render_revision_pdf(
+        session, principal=principal, revision_id=revision_id
+    )
+    return StreamingResponse(
+        BytesIO(content),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(file_name)}"},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# Phase 154 §2.3：**表单附件端点已整体下线**
+#
+# 产品模型只剩两类材料：在线表格材料（只有表格字段）与文件材料（一份材料 = 一个文件）。
+# 原「任务附件 / 字段附件」的增删查预览全部废弃，前端也不再有任何附件入口。
+# 表 `archive_form_attachment` **保留**：它是文件材料的单文件存储 + 历史版本快照来源。
+# --------------------------------------------------------------------------- #
+
+
+@router.get(
+    "/archive-forms/{form_id}/empty-pdf",
+    summary="空表 PDF 预览",
+    description="直接返回当前启用版本的空表 PDF；所有已登录用户可看。",
+)
+async def empty_form_pdf(
+    form_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> StreamingResponse:
+    _ = principal
+    content, file_name = await form_pdf_service.render_empty_pdf(session, form_id=form_id)
+    return StreamingResponse(
+        BytesIO(content),
+        media_type="application/pdf",
+        headers={"Content-Disposition": f"inline; filename*=UTF-8''{quote(file_name)}"},
+    )
+
+
+@router.get(
+    "/archive-forms/{form_id}",
+    response_model=ApiResponse[FormDetailRead],
+    summary="表单详情",
+    description="目录行 + 当前启用版本 + 字段定义（动态表单按此渲染）。",
+)
+async def get_form_detail(
+    form_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    data = await form_service.get_form_detail(session, form_id=form_id)
+    return success(data.model_dump())

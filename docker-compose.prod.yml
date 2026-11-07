@@ -1,0 +1,138 @@
+name: tams-prod
+
+# Phase 15 生产编排（Q24）：与开发版 docker-compose.yml 并存。
+# - 无源码挂载、无开发热重载；前端为静态镜像，直接服务已构建的 dist/（不在容器内 npm 构建）。
+# - worker 与 backend 共用镜像（--target worker），内含 LibreOffice 与中文字体。
+# - 全新主机：cp .env.example .env（改强随机密钥）→ docker compose -f docker-compose.prod.yml up -d
+#   → docker compose -f docker-compose.prod.yml exec backend python scripts/init_db.py
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: tams
+      POSTGRES_USER: tams
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD 必须显式提供}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tams -d tams"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tams
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tams
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: worker
+    # worker 镜像（含 LibreOffice，PDF 同步转换需要）；但覆盖 CMD 为 API 服务
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    image: tams-backend:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tams:${POSTGRES_PASSWORD}@postgres:5432/tams
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ROOT: /data/storage
+    volumes:
+      - storage-data:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - tams
+
+  worker:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      target: worker
+    image: tams-worker:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tams:${POSTGRES_PASSWORD}@postgres:5432/tams
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ROOT: /data/storage
+    volumes:
+      - storage-data:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - tams
+
+  # beat 周期任务（兜底投递 / 超时回收 / 孤儿清理）——与 worker 同镜像
+  beat:
+    image: tams-worker:latest
+    restart: unless-stopped
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tams:${POSTGRES_PASSWORD}@postgres:5432/tams
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ROOT: /data/storage
+    volumes:
+      - storage-data:/data/storage
+    depends_on:
+      - worker
+    command: ["celery", "-A", "app.core.celery_app.celery_app", "beat", "--loglevel=INFO"]
+    networks:
+      - tams
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    image: tams-frontend:latest
+    restart: unless-stopped
+    depends_on:
+      - backend
+    networks:
+      - tams
+
+  nginx:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "${HTTP_PORT:-80}:80"
+    volumes:
+      - ./deployment/nginx/nginx.prod.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - tams
+
+volumes:
+  postgres-data:
+  redis-data:
+  storage-data:
+
+networks:
+  tams:
+    driver: bridge

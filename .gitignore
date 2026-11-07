@@ -1,0 +1,53 @@
+# 环境变量与密钥
+.env
+.env.local
+.env.*.local
+# WSL 本地部署脚本生成的环境文件（含数据库口令 / JWT 密钥），绝不入库
+.wsl_env
+.wsl_admin
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+htmlcov/
+.coverage
+.coverage.*
+coverage.json
+
+# Node
+node_modules/
+dist/
+.vite/
+coverage/
+
+# 存储与运行数据
+storage/original/*
+storage/pdf/*
+storage/temp/*
+storage/quarantine/*
+storage/trash/*
+!storage/*/.gitkeep
+*.log
+npm-install.log
+uvicorn.log
+
+# 编辑器与系统
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+# 本机 AI 协作工具的会话记忆与本地缓存，不属于工程内容
+.workbuddy/
+# Office 打开文件时生成的属主锁文件（Word/Excel/WPS），不属于工程内容
+~$*
+
+# 字体（学校授权，按需入库：当前仓库自包含，随代码一起提交，见该目录 README）
+# 若后续不希望公开分发字体，取消下面三行的注释即可
+# backend/fonts/*.ttc
+# backend/fonts/*.ttf
+# backend/fonts/*.otf

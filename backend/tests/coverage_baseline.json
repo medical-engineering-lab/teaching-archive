@@ -1,0 +1,787 @@
+{
+ "note": "TAMS backend 覆盖率冻结基线（冻结自 2026-10-13 的 pytest --cov=app 实测；基线 commit d28be49 的前一批）",
+ "frozen_at": "2026-10-13",
+ "command": ".\\.venv\\Scripts\\python.exe -m pytest -q --cov=app --cov-report=json:coverage.json",
+ "totals": {
+  "covered_lines": 11846,
+  "num_statements": 19447,
+  "missing_lines": 7601,
+  "percent_covered": 60.914279837507074
+ },
+ "files": {
+  "app/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/api/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/api/deps.py": {
+   "covered": 10,
+   "stmts": 22,
+   "missing": 12,
+   "pct": 45.5
+  },
+  "app/api/v1/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/api/v1/endpoints/__init__.py": {
+   "covered": 2,
+   "stmts": 2,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/api/v1/endpoints/academic_years.py": {
+   "covered": 24,
+   "stmts": 30,
+   "missing": 6,
+   "pct": 80.0
+  },
+  "app/api/v1/endpoints/archive_entries.py": {
+   "covered": 70,
+   "stmts": 121,
+   "missing": 51,
+   "pct": 57.9
+  },
+  "app/api/v1/endpoints/archives.py": {
+   "covered": 107,
+   "stmts": 177,
+   "missing": 70,
+   "pct": 60.5
+  },
+  "app/api/v1/endpoints/auth.py": {
+   "covered": 34,
+   "stmts": 47,
+   "missing": 13,
+   "pct": 72.3
+  },
+  "app/api/v1/endpoints/categories.py": {
+   "covered": 47,
+   "stmts": 67,
+   "missing": 20,
+   "pct": 70.1
+  },
+  "app/api/v1/endpoints/dashboard.py": {
+   "covered": 18,
+   "stmts": 24,
+   "missing": 6,
+   "pct": 75.0
+  },
+  "app/api/v1/endpoints/events.py": {
+   "covered": 24,
+   "stmts": 24,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/api/v1/endpoints/files.py": {
+   "covered": 21,
+   "stmts": 23,
+   "missing": 2,
+   "pct": 91.3
+  },
+  "app/api/v1/endpoints/forms.py": {
+   "covered": 59,
+   "stmts": 132,
+   "missing": 73,
+   "pct": 44.7
+  },
+  "app/api/v1/endpoints/health.py": {
+   "covered": 19,
+   "stmts": 20,
+   "missing": 1,
+   "pct": 95.0
+  },
+  "app/api/v1/endpoints/logs.py": {
+   "covered": 26,
+   "stmts": 33,
+   "missing": 7,
+   "pct": 78.8
+  },
+  "app/api/v1/endpoints/maintenance.py": {
+   "covered": 144,
+   "stmts": 263,
+   "missing": 119,
+   "pct": 54.8
+  },
+  "app/api/v1/endpoints/notifications.py": {
+   "covered": 20,
+   "stmts": 31,
+   "missing": 11,
+   "pct": 64.5
+  },
+  "app/api/v1/endpoints/organization.py": {
+   "covered": 50,
+   "stmts": 83,
+   "missing": 33,
+   "pct": 60.2
+  },
+  "app/api/v1/endpoints/review_grants.py": {
+   "covered": 38,
+   "stmts": 87,
+   "missing": 49,
+   "pct": 43.7
+  },
+  "app/api/v1/endpoints/roles.py": {
+   "covered": 32,
+   "stmts": 46,
+   "missing": 14,
+   "pct": 69.6
+  },
+  "app/api/v1/endpoints/statistics.py": {
+   "covered": 36,
+   "stmts": 58,
+   "missing": 22,
+   "pct": 62.1
+  },
+  "app/api/v1/endpoints/system_configs.py": {
+   "covered": 27,
+   "stmts": 34,
+   "missing": 7,
+   "pct": 79.4
+  },
+  "app/api/v1/endpoints/tasks.py": {
+   "covered": 76,
+   "stmts": 134,
+   "missing": 58,
+   "pct": 56.7
+  },
+  "app/api/v1/endpoints/users.py": {
+   "covered": 59,
+   "stmts": 83,
+   "missing": 24,
+   "pct": 71.1
+  },
+  "app/api/v1/endpoints/versions.py": {
+   "covered": 41,
+   "stmts": 63,
+   "missing": 22,
+   "pct": 65.1
+  },
+  "app/api/v1/router.py": {
+   "covered": 25,
+   "stmts": 25,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/__init__.py": {
+   "covered": 4,
+   "stmts": 4,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/async_utils.py": {
+   "covered": 0,
+   "stmts": 24,
+   "missing": 24,
+   "pct": 0.0
+  },
+  "app/core/auth.py": {
+   "covered": 122,
+   "stmts": 140,
+   "missing": 18,
+   "pct": 87.1
+  },
+  "app/core/bootstrap_data.py": {
+   "covered": 62,
+   "stmts": 62,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/celery_app.py": {
+   "covered": 34,
+   "stmts": 34,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/config.py": {
+   "covered": 91,
+   "stmts": 110,
+   "missing": 19,
+   "pct": 82.7
+  },
+  "app/core/database.py": {
+   "covered": 43,
+   "stmts": 52,
+   "missing": 9,
+   "pct": 82.7
+  },
+  "app/core/errors.py": {
+   "covered": 73,
+   "stmts": 73,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/events.py": {
+   "covered": 78,
+   "stmts": 132,
+   "missing": 54,
+   "pct": 59.1
+  },
+  "app/core/exceptions.py": {
+   "covered": 40,
+   "stmts": 40,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/logging.py": {
+   "covered": 33,
+   "stmts": 42,
+   "missing": 9,
+   "pct": 78.6
+  },
+  "app/core/redis.py": {
+   "covered": 26,
+   "stmts": 42,
+   "missing": 16,
+   "pct": 61.9
+  },
+  "app/core/request.py": {
+   "covered": 69,
+   "stmts": 81,
+   "missing": 12,
+   "pct": 85.2
+  },
+  "app/core/response.py": {
+   "covered": 22,
+   "stmts": 22,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/core/security.py": {
+   "covered": 71,
+   "stmts": 80,
+   "missing": 9,
+   "pct": 88.8
+  },
+  "app/core/storage.py": {
+   "covered": 29,
+   "stmts": 34,
+   "missing": 5,
+   "pct": 85.3
+  },
+  "app/core/storage_drivers.py": {
+   "covered": 151,
+   "stmts": 178,
+   "missing": 27,
+   "pct": 84.8
+  },
+  "app/core/tickets.py": {
+   "covered": 74,
+   "stmts": 75,
+   "missing": 1,
+   "pct": 98.7
+  },
+  "app/main.py": {
+   "covered": 37,
+   "stmts": 37,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/__init__.py": {
+   "covered": 15,
+   "stmts": 15,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/academic_year.py": {
+   "covered": 22,
+   "stmts": 22,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/archive.py": {
+   "covered": 121,
+   "stmts": 121,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/base.py": {
+   "covered": 15,
+   "stmts": 15,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/category.py": {
+   "covered": 44,
+   "stmts": 44,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/department.py": {
+   "covered": 26,
+   "stmts": 26,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/enums.py": {
+   "covered": 168,
+   "stmts": 168,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/form.py": {
+   "covered": 108,
+   "stmts": 108,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/log.py": {
+   "covered": 24,
+   "stmts": 24,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/maintenance.py": {
+   "covered": 105,
+   "stmts": 105,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/notification.py": {
+   "covered": 21,
+   "stmts": 21,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/review.py": {
+   "covered": 35,
+   "stmts": 35,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/system.py": {
+   "covered": 16,
+   "stmts": 16,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/task.py": {
+   "covered": 74,
+   "stmts": 74,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/models/user.py": {
+   "covered": 98,
+   "stmts": 98,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/repositories/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/repositories/academic_year_repository.py": {
+   "covered": 20,
+   "stmts": 49,
+   "missing": 29,
+   "pct": 40.8
+  },
+  "app/repositories/archive_file_repository.py": {
+   "covered": 28,
+   "stmts": 131,
+   "missing": 103,
+   "pct": 21.4
+  },
+  "app/repositories/archive_grant_repository.py": {
+   "covered": 18,
+   "stmts": 60,
+   "missing": 42,
+   "pct": 30.0
+  },
+  "app/repositories/archive_repository.py": {
+   "covered": 106,
+   "stmts": 193,
+   "missing": 87,
+   "pct": 54.9
+  },
+  "app/repositories/audit_repository.py": {
+   "covered": 10,
+   "stmts": 10,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/repositories/category_repository.py": {
+   "covered": 23,
+   "stmts": 94,
+   "missing": 71,
+   "pct": 24.5
+  },
+  "app/repositories/form_catalog_repository.py": {
+   "covered": 13,
+   "stmts": 41,
+   "missing": 28,
+   "pct": 31.7
+  },
+  "app/repositories/identity_repository.py": {
+   "covered": 22,
+   "stmts": 70,
+   "missing": 48,
+   "pct": 31.4
+  },
+  "app/repositories/log_repository.py": {
+   "covered": 20,
+   "stmts": 90,
+   "missing": 70,
+   "pct": 22.2
+  },
+  "app/repositories/maintenance_repository.py": {
+   "covered": 69,
+   "stmts": 198,
+   "missing": 129,
+   "pct": 34.8
+  },
+  "app/repositories/notification_repository.py": {
+   "covered": 26,
+   "stmts": 73,
+   "missing": 47,
+   "pct": 35.6
+  },
+  "app/repositories/organization_repository.py": {
+   "covered": 30,
+   "stmts": 92,
+   "missing": 62,
+   "pct": 32.6
+  },
+  "app/repositories/review_grant_repository.py": {
+   "covered": 30,
+   "stmts": 74,
+   "missing": 44,
+   "pct": 40.5
+  },
+  "app/repositories/role_repository.py": {
+   "covered": 18,
+   "stmts": 71,
+   "missing": 53,
+   "pct": 25.4
+  },
+  "app/repositories/statistics_repository.py": {
+   "covered": 56,
+   "stmts": 189,
+   "missing": 133,
+   "pct": 29.6
+  },
+  "app/repositories/system_config_repository.py": {
+   "covered": 23,
+   "stmts": 49,
+   "missing": 26,
+   "pct": 46.9
+  },
+  "app/repositories/task_repository.py": {
+   "covered": 28,
+   "stmts": 138,
+   "missing": 110,
+   "pct": 20.3
+  },
+  "app/repositories/user_repository.py": {
+   "covered": 44,
+   "stmts": 114,
+   "missing": 70,
+   "pct": 38.6
+  },
+  "app/schemas/__init__.py": {
+   "covered": 2,
+   "stmts": 2,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/academic_years.py": {
+   "covered": 45,
+   "stmts": 45,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/archive_entries.py": {
+   "covered": 29,
+   "stmts": 29,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/archives.py": {
+   "covered": 237,
+   "stmts": 250,
+   "missing": 13,
+   "pct": 94.8
+  },
+  "app/schemas/auth.py": {
+   "covered": 38,
+   "stmts": 38,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/categories.py": {
+   "covered": 130,
+   "stmts": 136,
+   "missing": 6,
+   "pct": 95.6
+  },
+  "app/schemas/files.py": {
+   "covered": 25,
+   "stmts": 25,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/forms.py": {
+   "covered": 75,
+   "stmts": 75,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/health.py": {
+   "covered": 13,
+   "stmts": 13,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/logs.py": {
+   "covered": 36,
+   "stmts": 36,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/maintenance.py": {
+   "covered": 438,
+   "stmts": 461,
+   "missing": 23,
+   "pct": 95.0
+  },
+  "app/schemas/notifications.py": {
+   "covered": 27,
+   "stmts": 27,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/organization.py": {
+   "covered": 79,
+   "stmts": 91,
+   "missing": 12,
+   "pct": 86.8
+  },
+  "app/schemas/previews.py": {
+   "covered": 31,
+   "stmts": 31,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/review.py": {
+   "covered": 77,
+   "stmts": 77,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/roles.py": {
+   "covered": 40,
+   "stmts": 41,
+   "missing": 1,
+   "pct": 97.6
+  },
+  "app/schemas/statistics.py": {
+   "covered": 151,
+   "stmts": 151,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/system_configs.py": {
+   "covered": 22,
+   "stmts": 22,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/tasks.py": {
+   "covered": 169,
+   "stmts": 169,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/schemas/users.py": {
+   "covered": 135,
+   "stmts": 143,
+   "missing": 8,
+   "pct": 94.4
+  },
+  "app/schemas/versions.py": {
+   "covered": 37,
+   "stmts": 37,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/services/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/services/academic_year_service.py": {
+   "covered": 25,
+   "stmts": 126,
+   "missing": 101,
+   "pct": 19.8
+  },
+  "app/services/archive_code_service.py": {
+   "covered": 71,
+   "stmts": 106,
+   "missing": 35,
+   "pct": 67.0
+  },
+  "app/services/archive_entry_service.py": {
+   "covered": 1460,
+   "stmts": 1642,
+   "missing": 182,
+   "pct": 88.9
+  },
+  "app/services/archive_service.py": {
+   "covered": 907,
+   "stmts": 1638,
+   "missing": 731,
+   "pct": 55.4
+  },
+  "app/services/auth_service.py": {
+   "covered": 33,
+   "stmts": 106,
+   "missing": 73,
+   "pct": 31.1
+  },
+  "app/services/category_service.py": {
+   "covered": 57,
+   "stmts": 220,
+   "missing": 163,
+   "pct": 25.9
+  },
+  "app/services/conversion_engine.py": {
+   "covered": 132,
+   "stmts": 176,
+   "missing": 44,
+   "pct": 75.0
+  },
+  "app/services/conversion_service.py": {
+   "covered": 89,
+   "stmts": 312,
+   "missing": 223,
+   "pct": 28.5
+  },
+  "app/services/file_service.py": {
+   "covered": 253,
+   "stmts": 303,
+   "missing": 50,
+   "pct": 83.5
+  },
+  "app/services/form_attachment_service.py": {
+   "covered": 106,
+   "stmts": 192,
+   "missing": 86,
+   "pct": 55.2
+  },
+  "app/services/form_pdf_service.py": {
+   "covered": 493,
+   "stmts": 649,
+   "missing": 156,
+   "pct": 76.0
+  },
+  "app/services/form_service.py": {
+   "covered": 522,
+   "stmts": 793,
+   "missing": 271,
+   "pct": 65.8
+  },
+  "app/services/log_service.py": {
+   "covered": 45,
+   "stmts": 107,
+   "missing": 62,
+   "pct": 42.1
+  },
+  "app/services/maintenance_chain_service.py": {
+   "covered": 853,
+   "stmts": 2463,
+   "missing": 1610,
+   "pct": 34.6
+  },
+  "app/services/maintenance_service.py": {
+   "covered": 72,
+   "stmts": 74,
+   "missing": 2,
+   "pct": 97.3
+  },
+  "app/services/maintenance_stats_service.py": {
+   "covered": 25,
+   "stmts": 105,
+   "missing": 80,
+   "pct": 23.8
+  },
+  "app/services/notification_service.py": {
+   "covered": 163,
+   "stmts": 242,
+   "missing": 79,
+   "pct": 67.4
+  },
+  "app/services/organization_service.py": {
+   "covered": 100,
+   "stmts": 228,
+   "missing": 128,
+   "pct": 43.9
+  },
+  "app/services/preview_service.py": {
+   "covered": 208,
+   "stmts": 361,
+   "missing": 153,
+   "pct": 57.6
+  },
+  "app/services/review_grant_service.py": {
+   "covered": 125,
+   "stmts": 230,
+   "missing": 105,
+   "pct": 54.3
+  },
+  "app/services/role_service.py": {
+   "covered": 26,
+   "stmts": 92,
+   "missing": 66,
+   "pct": 28.3
+  },
+  "app/services/statistics_service.py": {
+   "covered": 61,
+   "stmts": 181,
+   "missing": 120,
+   "pct": 33.7
+  },
+  "app/services/system_config_service.py": {
+   "covered": 71,
+   "stmts": 121,
+   "missing": 50,
+   "pct": 58.7
+  },
+  "app/services/task_service.py": {
+   "covered": 311,
+   "stmts": 1008,
+   "missing": 697,
+   "pct": 30.9
+  },
+  "app/services/user_service.py": {
+   "covered": 258,
+   "stmts": 554,
+   "missing": 296,
+   "pct": 46.6
+  },
+  "app/tasks/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  },
+  "app/utils/__init__.py": {
+   "covered": 0,
+   "stmts": 0,
+   "missing": 0,
+   "pct": 100.0
+  }
+ }
+}

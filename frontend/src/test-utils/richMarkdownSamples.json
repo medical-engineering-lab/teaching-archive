@@ -1,0 +1,334 @@
+{
+  "_comment": "Phase 114 共享语料（唯一真源）：前端产出 = 后端消费。legacy = 线上存量实取；conformance = 当前口径 §5 全部形态（含 <u> / <span style> 行内白名单）；normalization = **非 canonical 输入 → canonical 输出**（带 expected；见下）。backend/tests/test_phase114_rich_text_parity.py 读同一份文件逐条 render 断言 XML。  【expected 字段】缺省 = text。前端断言 serialize(parse(text)) === (expected ?? text)；后端渲染 (expected ?? text) —— 后端只该吃**落库值**（线上存的就是落库值），故 normalization 组的原始非规范写法**永不进**渲染链。  【为什么另起一组】归一不是「保真语料」，语义上就是「非 canonical 输入 → canonical 输出」，与 conformance（canonical，strict 逐字一致）不同层 —— 合并会让「值域允许」与「落库被归一删除」两件事读起来自相矛盾（见 docs/当前口径.md §5.5「非 canonical 形态」）。",
+  "legacy": [
+    {
+      "source": "1/history",
+      "text": "112",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "版本去重验证：内容修改 37",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "模拟：通信教研室提交",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "2324",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "1122",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "1221334",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "请问饿",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "复测：软件教研室任务项",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "测试数据：建档于 2026 年，用于联调演示。",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "功能模拟：档案内容修改（第二版）",
+      "strict": true
+    },
+    {
+      "source": "1/history",
+      "text": "11232214\n",
+      "strict": false
+    },
+    {
+      "source": "1/history",
+      "text": "123",
+      "strict": true
+    },
+    {
+      "source": "13/plan_effect",
+      "text": "2025 年模拟内容",
+      "strict": true
+    },
+    {
+      "source": "16/plan_effect",
+      "text": "2026 年模拟内容",
+      "strict": true
+    },
+    {
+      "source": "24/record",
+      "text": "2132132123214\n\n1122133141\n\n121213214\n\n12324\n\n112\n\n1212312\n",
+      "strict": false
+    },
+    {
+      "source": "25/c1",
+      "text": "CUA20:582026 年模拟内容\n\n21213213\n\n12113234\n\n去\n\n121213\n\n122132444\n\n122134\n\n12213214\n",
+      "strict": false
+    },
+    {
+      "source": "25/c1",
+      "text": "2026 年模拟内容\n\n1213212\n\n223345\n",
+      "strict": false
+    },
+    {
+      "source": "27/c1",
+      "text": "2027 年模拟内容",
+      "strict": true
+    },
+    {
+      "source": "39/task_book",
+      "text": "12131213343434\n",
+      "strict": false
+    },
+    {
+      "source": "39/task_book",
+      "text": "2027 年模拟内容\n\n12123314\n",
+      "strict": false
+    },
+    {
+      "source": "39/task_book",
+      "text": "2131232134\n",
+      "strict": false
+    },
+    {
+      "source": "40/content_text",
+      "text": "2027 年模拟内容\n\n2123124\n",
+      "strict": false
+    },
+    {
+      "source": "40/content_text",
+      "text": "2027 年模拟内容\n\n1212132314\n\n113334456\n\n1213214235\n",
+      "strict": false
+    },
+    {
+      "source": "40/content_text",
+      "text": "2027 年模拟内容\n\n1123214\n\n11231234\n\n121232134\n\n121233213412321323\n",
+      "strict": false
+    },
+    {
+      "source": "78/content_text",
+      "text": "1223",
+      "strict": true
+    },
+    {
+      "source": "78/content_text",
+      "text": "2饿饿啊饿",
+      "strict": true
+    }
+  ],
+  "conformance": [
+    {
+      "name": "纯文本",
+      "text": "纯文本一行",
+      "strict": true
+    },
+    {
+      "name": "粗体",
+      "text": "前 **粗** 后",
+      "strict": true
+    },
+    {
+      "name": "斜体",
+      "text": "前 *斜* 后",
+      "strict": true
+    },
+    {
+      "name": "删除线",
+      "text": "前 ~~删~~ 后",
+      "strict": true
+    },
+    {
+      "name": "下划线 <u>",
+      "text": "前 <u>下划线</u> 后",
+      "strict": true
+    },
+    {
+      "name": "行内代码",
+      "text": "前 `code` 后",
+      "strict": true
+    },
+    {
+      "name": "颜色 #rrggbb",
+      "text": "前 <span style=\"color:#ff0000\">红</span> 后",
+      "strict": true
+    },
+    {
+      "name": "字号",
+      "text": "前 <span style=\"font-size:20pt\">大</span> 后",
+      "strict": true
+    },
+    {
+      "name": "颜色+字号合并",
+      "text": "前 <span style=\"color:#ff0000;font-size:20pt\">红大</span> 后",
+      "strict": true
+    },
+    {
+      "name": "嵌套：粗体含下划线",
+      "text": "**前 <u>下</u> 后**",
+      "strict": true
+    },
+    {
+      "name": "链接",
+      "text": "前 [文本](https://example.com/a) 后",
+      "strict": true
+    },
+    {
+      "name": "颜色命名色",
+      "text": "前 <span style=\"color:red\">红</span> 后",
+      "strict": true
+    },
+    {
+      "name": "分隔线",
+      "text": "甲\n\n---\n\n乙",
+      "strict": true
+    },
+    {
+      "name": "多段落",
+      "text": "第一段\n\n第二段",
+      "strict": true
+    },
+    {
+      "name": "一级标题",
+      "text": "# 标题一",
+      "strict": false
+    },
+    {
+      "name": "三级标题",
+      "text": "### 标题三",
+      "strict": false
+    },
+    {
+      "name": "无序列表",
+      "text": "- 甲\n- 乙",
+      "strict": false
+    },
+    {
+      "name": "有序列表",
+      "text": "1. 甲\n2. 乙",
+      "strict": false
+    },
+    {
+      "name": "引用",
+      "text": "> 引用一句",
+      "strict": false
+    },
+    {
+      "name": "代码块",
+      "text": "```python\nprint(1)\n```",
+      "strict": false
+    },
+    {
+      "name": "表格",
+      "text": "| 列A | 列B |\n| --- | --- |\n| 值1 | 值2 |",
+      "strict": false
+    },
+    {
+      "name": "块级混合",
+      "text": "引言 **粗** 与 <u>下</u>\n\n- 甲\n- 乙\n\n> 结尾",
+      "strict": false
+    },
+    {
+      "name": "颜色 rgb 含空格",
+      "text": "前 <span style=\"color: rgb(255, 0, 0)\">红</span> 后",
+      "strict": false
+    },
+    {
+      "name": "段落对齐 center",
+      "text": "<p style=\"text-align:center\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落对齐 right",
+      "text": "<p style=\"text-align:right\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落缩进 36pt",
+      "text": "<p style=\"margin-left:36pt\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落缩进 72pt",
+      "text": "<p style=\"margin-left:72pt\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落缩进 108pt",
+      "text": "<p style=\"margin-left:108pt\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落行距 1.5",
+      "text": "<p style=\"line-height:1.5\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落行距 2",
+      "text": "<p style=\"line-height:2\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落首行缩进 12pt",
+      "text": "<p style=\"text-indent:12pt\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落首行缩进 24pt",
+      "text": "<p style=\"text-indent:24pt\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段落三属性组合（一个标签，顺序固定）",
+      "text": "<p style=\"text-align:center;margin-left:36pt;line-height:1.5\">甲</p>",
+      "strict": true
+    },
+    {
+      "name": "段内行内共存（块级 + 行内白名单）",
+      "text": "<p style=\"text-align:center\">前 <u>下</u> 后</p>",
+      "strict": true
+    }
+  ],
+  "normalization": [
+    {
+      "name": "归一·对齐零档 left",
+      "text": "<p style=\"text-align:left\">甲</p>",
+      "expected": "甲"
+    },
+    {
+      "name": "归一·缩进零档 0pt",
+      "text": "<p style=\"margin-left:0pt\">甲</p>",
+      "expected": "甲"
+    },
+    {
+      "name": "归一·行距零档 1",
+      "text": "<p style=\"line-height:1\">甲</p>",
+      "expected": "甲"
+    },
+    {
+      "name": "归一·三维全零（整条 <p style> 不产出）",
+      "text": "<p style=\"text-align:left;margin-left:0pt;line-height:1\">甲</p>",
+      "expected": "甲"
+    },
+    {
+      "name": "归一·跨行 → 单行（Step A 块级扫描）",
+      "text": "<p style=\"text-align:center\">\n甲\n</p>",
+      "expected": "<p style=\"text-align:center\">甲</p>"
+    }
+  ]
+}

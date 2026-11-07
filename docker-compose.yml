@@ -1,0 +1,96 @@
+name: tams
+
+# Phase 1 开发环境编排：postgres / redis / backend / frontend / nginx
+# 数据库结构与初始化数据必须通过显式迁移与初始化命令创建，容器启动不静默重置数据。
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: tams
+      POSTGRES_USER: tams
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U tams -d tams"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tams
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - tams
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+      # 本机 docker-compose 是开发/验收环境，直接用带 LibreOffice 的 `worker` 镜像：
+      # Phase 155 的「在线预览」要把 Office 转成 PDF，没有 soffice 就只能看 PDF /
+      # 图片 / 文本。生产 `docker-compose.prod.yml` 的 backend 同样是 `target: worker`
+      #（已实测 LibreOffice 25.2.3.2），两边口径一致。
+      # 代价：镜像 +300MB 左右，且只影响本地 —— Docker 层可缓存，重复构建不会重下。
+      target: worker
+    # worker 镜像的默认 CMD 是 celery worker；本服务必须覆盖为 API（与 prod 同款）
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - .env
+    environment:
+      DATABASE_URL: postgresql+asyncpg://tams:${POSTGRES_PASSWORD:-change-me}@postgres:5432/tams
+      REDIS_URL: redis://redis:6379/0
+      STORAGE_ROOT: /data/storage
+    volumes:
+      - storage-data:/data/storage
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      - tams
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    environment:
+      VITE_PROXY_TARGET: http://backend:8000
+    volumes:
+      - ./frontend/src:/app/src
+    depends_on:
+      - backend
+    networks:
+      - tams
+
+  nginx:
+    image: nginx:1.27-alpine
+    ports:
+      - "80:80"
+    volumes:
+      - ./deployment/nginx/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - backend
+      - frontend
+    networks:
+      - tams
+
+volumes:
+  postgres-data:
+  redis-data:
+  storage-data:
+
+networks:
+  tams:
+    driver: bridge

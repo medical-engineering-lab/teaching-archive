@@ -1,0 +1,40 @@
+[tool.ruff]
+exclude = ["migrations", "scripts"]
+
+[tool.coverage.run]
+source = ["app"]
+omit = ["app/workers/*"]
+
+[tool.coverage.report]
+# 实测基线（本机无 PostgreSQL，PG-gated 集成用例跳过拉低仓储/服务覆盖）：整体 57%。
+# 本地门禁按基线 55；CI（含 PostgreSQL/Redis services，集成全跑）用 --cov-fail-under=80。
+fail_under = 55
+show_missing = false
+exclude_lines = [
+    "pragma: no cover",
+    "if TYPE_CHECKING:",
+    "raise NotImplementedError",
+]
+
+[tool.mypy]
+python_version = "3.13"
+warn_unused_ignores = false
+warn_redundant_casts = false
+exclude = "(^|/)(migrations|scripts)(/|$)"
+
+# 第三方库缺少类型存根时的处理：openpyxl 与 minio 不提供 py.typed。
+[[tool.mypy.overrides]]
+module = ["openpyxl", "openpyxl.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["minio", "minio.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["celery", "celery.*"]
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+module = ["fitz", "fitz.*"]
+ignore_missing_imports = true

@@ -1,0 +1,83 @@
+:root {
+  --tams-sidebar-width: 220px;
+  --tams-header-height: 56px;
+  --tams-bg: #f5f7fa;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  padding: 0;
+}
+
+body {
+  font-family: 'Microsoft YaHei', 'PingFang SC', system-ui, sans-serif;
+  background: var(--tams-bg);
+  color: #303133;
+}
+
+.tams-page {
+  padding: 16px;
+}
+
+.tams-card {
+  background: #fff;
+  border-radius: 8px;
+  padding: 16px;
+}
+
+.tams-muted {
+  color: #909399;
+  font-size: 13px;
+}
+
+/* --------------------------------------------------------------------------- *
+ * Phase 174：档案表单区统一宋体
+ *
+ * 学校要求：填写页、表头、表格已有内容、输入内容、富文本正文、实时 PDF 全部宋体。
+ * 作用域**只到 `.tams-simsun` 子树** —— 后台导航 / 列表 / 按钮仍是雅黑，不牵连全站。
+ *
+ * 为什么要一条条点名：Element Plus 的 `.el-input__inner` / `.el-table th` 等自带
+ * font-family，父级继承打不过它们；Tiptap 的 `.tiptap` 也不继承外面的设置。
+ * 富文本正文里的内联 `style="font-family:…"`（历史粘贴内容）要用 `!important` 才压得住
+ * —— 学校口径是「整份档案统一宋体」，包括正文里的加粗、标题、列表、引用、表格、代码块。
+ * --------------------------------------------------------------------------- */
+.tams-simsun,
+.tams-simsun .el-input__inner,
+.tams-simsun .el-textarea__inner,
+.tams-simsun .el-input__wrapper,
+.tams-simsun .el-select__selected-item,
+.tams-simsun .el-select__placeholder,
+.tams-simsun .el-form-item__label,
+.tams-simsun .el-radio__label,
+.tams-simsun .el-checkbox__label,
+.tams-simsun .el-table,
+.tams-simsun .el-table th,
+.tams-simsun .el-table td,
+.tams-simsun .el-table .cell,
+.tams-simsun .el-descriptions__label,
+.tams-simsun .el-descriptions__content,
+.tams-simsun .el-button,
+.tams-simsun .el-empty__description,
+.tams-simsun [contenteditable='true'],
+.tams-simsun [contenteditable='true'] *,
+.tams-simsun .tiptap,
+.tams-simsun .tiptap *,
+.tams-simsun pre,
+.tams-simsun code {
+  font-family: 'SimSun', '宋体', serif;
+}
+
+/* 富文本只读/编辑区：内联 font-family（历史粘贴、Word 复制）一律压成宋体 */
+.tams-simsun .tiptap,
+.tams-simsun .tiptap *,
+.tams-simsun [contenteditable='true'],
+.tams-simsun [contenteditable='true'] * {
+  font-family: 'SimSun', '宋体', serif !important;
+}
