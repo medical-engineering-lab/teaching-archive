@@ -10,7 +10,7 @@ c = connect()
 q = (
     "SELECT d.id, d.name, d.type, COUNT(u.id) "
     "FROM department d LEFT JOIN sys_user u ON u.department_id=d.id AND u.deleted_at IS NULL AND u.status=1 "
-    "WHERE d.name IN ('软件教研室','计算机学院') GROUP BY d.id,d.name,d.type ORDER BY d.id"
+    "WHERE d.name IN ('计算机应用教研室','计算机学院') GROUP BY d.id,d.name,d.type ORDER BY d.id"
 )
 code, out = run(c, 'docker exec tams-prod-postgres-1 psql -U tams -d tams -tAc "' + q + '"', timeout=60)
 print(out)

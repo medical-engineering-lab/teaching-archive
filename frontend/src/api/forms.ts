@@ -222,6 +222,46 @@ export async function replaceFormTopics(formId: number, topicIds: number[]): Pro
   return unwrap(response.data)
 }
 
+/* ---------------------------------------------------------------- 表格配置 */
+
+/**
+ * 2026-11-18「表格配置」：表目录行的增删改（原「表格库」只读）。
+ *
+ * `display_no` 是界面上看到的表号：`S9-1`（主题-序号）或 `T99`（无主题）。
+ * 表号的拆解在后端做，前端只传这一串，不拼 `theme_code` / `theme_seq`。
+ */
+export interface FormCreatePayload {
+  display_no: string
+  name: string
+  form_type?: string
+  form_frequency?: string
+}
+
+export interface FormUpdatePayload {
+  display_no?: string
+  name?: string
+  form_type?: string
+  form_frequency?: string
+  /** 0 = 停用，1 = 启用。 */
+  status?: number
+}
+
+export async function createForm(payload: FormCreatePayload): Promise<FormDef> {
+  const response = await http.post<ApiEnvelope<FormDef>>('/archive-forms', payload)
+  return unwrap(response.data)
+}
+
+export async function updateForm(formId: number, payload: FormUpdatePayload): Promise<FormDef> {
+  const response = await http.put<ApiEnvelope<FormDef>>(`/archive-forms/${formId}`, payload)
+  return unwrap(response.data)
+}
+
+/** 停用（软删）：后端只置 `status=0`，历史档案与材料照旧可读。 */
+export async function deactivateForm(formId: number): Promise<FormDef> {
+  const response = await http.delete<ApiEnvelope<FormDef>>(`/archive-forms/${formId}`)
+  return unwrap(response.data)
+}
+
 /** 阶段六 6.6：打开任务项上指定表的实例（应提交清单 / 自主选表）。 */
 export async function fetchFormDetail(formId: number): Promise<FormDetail> {
   const response = await http.get<ApiEnvelope<FormDetail>>(`/archive-forms/${formId}`)
@@ -332,9 +372,13 @@ export async function listFormPdfs(
 export async function fetchFormPdfBlob(instanceId: number): Promise<Blob> {
   try {
     // Phase 167 §7：`silent` + 解包 —— 失败原因由预览弹窗展示后端原文
+    // 2026-11-17：**单独放宽超时**。全局实例是 20s，而首次渲染要跑一次 soffice
+    // （本机实测冷启动 30–70s，生产约 5s），20s 会让"第一次点预览"必然失败、
+    // 第二次（命中 Redis 渲染缓存）才毫秒返回 —— 用户看到的就是"预览坏了"。
     const response = await http.get(`/archive-forms/instances/${instanceId}/pdf/render`, {
       responseType: 'blob',
       silent: true,
+      timeout: 120_000,
     })
     return response.data as Blob
   } catch (err) {
@@ -354,6 +398,8 @@ export async function fetchRevisionPdfBlob(revisionId: number): Promise<Blob> {
     const response = await http.get(`/archive-forms/revisions/${revisionId}/pdf/render`, {
       responseType: 'blob',
       silent: true,
+      // 同上：首次渲染含 soffice 转换，不能用 20s 默认值
+      timeout: 120_000,
     })
     return response.data as Blob
   } catch (err) {
@@ -421,3 +467,61 @@ export async function downloadFormPdf(record: FormPdfRecord): Promise<void> {
  * 「上传文件即建材料」的前端预检，服务端仍是最终准。
  */
 
+
+// ------------------- Phase 241：表格「附件列」的佐证 PDF ------------------- //
+/**
+ * 表81「佐证」这类列：**一格一份 PDF**（用户口径：每行 1 个 / 非必填 / 归档 PDF 显示文件名）。
+ *
+ * 与 Phase 154 下线的「任务附件」不是一回事：那条是"整个实例挂一批附件"，
+ * 这条是"重复表某一行的某一格挂一个文件"，落 `archive_form_attachment`
+ * （`instance_id` + `field_key`），内容里存 `{attachment_id, file_name, file_size}`。
+ */
+export interface FieldAttachmentRef {
+  attachment_id: number
+  file_name: string
+  file_size: number
+}
+
+export async function uploadFieldAttachment(
+  instanceId: number,
+  fieldKey: string,
+  file: File,
+  replaceAttachmentId?: number | null,
+): Promise<FieldAttachmentRef> {
+  const form = new FormData()
+  form.append('file', file)
+  const params: Record<string, string | number> = { field_key: fieldKey }
+  if (replaceAttachmentId != null) params.replace_attachment_id = replaceAttachmentId
+  const response = await http.post<ApiEnvelope<FieldAttachmentRef>>(
+    `/archive-forms/instances/${instanceId}/field-attachments`,
+    form,
+    { params },
+  )
+  return unwrap(response.data)
+}
+
+export async function deleteFieldAttachment(attachmentId: number): Promise<void> {
+  await http.delete(`/archive-forms/field-attachments/${attachmentId}`)
+}
+
+export async function fetchFieldAttachmentBlob(attachmentId: number): Promise<Blob> {
+  try {
+    const response = await http.get(`/archive-forms/field-attachments/${attachmentId}/file`, {
+      responseType: 'blob',
+      silent: true,
+      params: { inline: 1 },
+    })
+    return response.data as Blob
+  } catch (err) {
+    return rethrowBlobError(err)
+  }
+}
+
+/** 下载佐证 PDF（文件名用材料原名）。 */
+export async function downloadFieldAttachment(
+  attachmentId: number,
+  fileName: string,
+): Promise<void> {
+  const blob = await fetchFieldAttachmentBlob(attachmentId)
+  saveBlob(blob, fileName)
+}

@@ -17,7 +17,7 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
 }
 
@@ -119,10 +119,11 @@ describe('Phase 164 §1 高级筛选角色矩阵', () => {
     }
   })
 
-  it('超管：学院、教研室、负责人、状态、档案类型、来源、含已删除（7 项）', () => {
+  it('超管：学院、归属、负责人、状态、档案类型、来源、含已删除（7 项）', () => {
+    // Phase 217：该项由「教研室」改名「归属」—— 下拉已含「院系档案」组，见 phase216 spec。
     expect(visibleFor(SUPER)).toEqual([
       '学院',
-      '教研室',
+      '归属',
       '负责人',
       '状态',
       '档案类型',
@@ -133,7 +134,7 @@ describe('Phase 164 §1 高级筛选角色矩阵', () => {
 
   it('学院：无「学院」，其余 6 项（含「含已删除」）', () => {
     expect(visibleFor(COLLEGE)).toEqual([
-      '教研室',
+      '归属',
       '负责人',
       '状态',
       '档案类型',
@@ -190,7 +191,9 @@ describe('Phase 164 §2 已删除的查询兜底', () => {
     const start = VIEW.indexOf('function resetFilters(')
     const body = VIEW.slice(start, VIEW.indexOf('\n}', start))
     expect(body).toContain('include_deleted: false')
-    expect(body).toContain("status: 'archived'")
+    // 2026-11-17（Phase 209）：默认状态改按数据范围分流（教研室=全部），
+    // 重置必须回到同一个默认值，不能再写死 `archived`
+    expect(body).toContain('status: defaultStatusFilter()')
   })
 })
 
@@ -209,12 +212,13 @@ describe('Phase 164 §3 列表与导出同一份查询体', () => {
     expect(body).not.toContain('created_from')
   })
 
-  it('`currentQuery()` 覆盖 7 个留存筛选 + 三个基础项', () => {
+  it('`currentQuery()` 覆盖 7 个留存筛选 + 两个基础项', () => {
+    // 2026-11-18（phase214）：「栏目」下拉下线 → `category_id` 从查询体摘除
+    //（基础项 3 → 2：只剩 keyword / year）。筛选没了还传键，是「筛了没生效」的镜像回退。
     const start = VIEW.indexOf('function currentQuery(')
     const body = VIEW.slice(start, VIEW.indexOf('\n}\n', start))
     for (const key of [
       'keyword',
-      'category_id',
       'year',
       'college_id',
       'department_id',
@@ -226,6 +230,7 @@ describe('Phase 164 §3 列表与导出同一份查询体', () => {
     ]) {
       expect(body).toContain(key)
     }
+    expect(body).not.toContain('category_id')
   })
 })
 

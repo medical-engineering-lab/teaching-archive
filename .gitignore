@@ -22,6 +22,10 @@ coverage.json
 # Node
 node_modules/
 dist/
+dist-new/
+# 2026-11-19：构建输出去掉 dist-new（会被沙箱删除守卫拦），改为每次 dist-<MMDDHHMM>，
+# 与 eslint 的 `dist*/**` 对齐，避免构建目录污染工作区状态。
+dist-*/
 .vite/
 coverage/
 
@@ -32,9 +36,16 @@ storage/temp/*
 storage/quarantine/*
 storage/trash/*
 !storage/*/.gitkeep
+# 注意：上面几条带斜杠，按 gitignore 规则会被锚定到仓库根，匹配不到 backend/storage/。
+# 开发态落盘目录就在这里，含用户上传的真实材料，单独排除。
+backend/storage/
 *.log
 npm-install.log
 uvicorn.log
+
+# 数据库备份（含真实教学档案数据，只留本机，不进代码库）
+backups/
+*.dump
 
 # 编辑器与系统
 .vscode/

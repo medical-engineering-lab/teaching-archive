@@ -17,7 +17,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -26,7 +26,7 @@ function source(rel: string): string {
 
 function exists(rel: string): boolean {
   const fileUrl = new URL(rel, import.meta.url)
-  return existsSync(fileUrl.pathname.replace(/^\/+/, ''))
+  return existsSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''))
 }
 
 const PANEL = source('./components/MaintenanceConfigPanel.vue')

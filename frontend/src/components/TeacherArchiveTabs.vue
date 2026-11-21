@@ -3,12 +3,13 @@
  * 教师版档案中心（Phase 29 第 2 轮）。
  *
  * ```text
- * 我维护中的档案   项目名 / 表名 / 类型 / 负责人 / 我的角色 / 学年学期 / 截止时间 / 状态 /
- *                  操作（材料 · 提交记录 · 查看；仅附件项目行才给单独「提交」）
+ * 档案填报         负责人=本人 的项目档案（主任分配的台账）：编号 / 栏目 / 学年 / 状态，
+ *                  点卡片直接进档案详情抽屉的「材料清单」（2026-11-18 新增，排第一）
+ * 维护档案         项目名 / 表名 / 类型 / 负责人 / 我的角色 / 学年学期 / 截止时间 / 状态
  * 已提交           项目名 / 表名 / 类型 / 提交时间 / 审核状态 / 退回原因
  * 已归档           档案名称 / 项目名 / 类型 / 负责人 / 来源表 / 归档时间 / 清单 / 详情 · 下载
  *
- * 2026-10-05（需求）：①三个页签统一显示「项目名」；②去掉恒为空的「表号」列；
+ * 2026-10-05（需求）：①各页签统一显示「项目名」；②去掉恒为空的「表号」列；
  * ③有在线表格的行不再重复给「提交」（提交动作在填报页完成），仅附件行保留。
  * ```
  *
@@ -18,11 +19,12 @@
  * 通道已在 `ArchiveAttachmentsTab.vue` §2.3 补齐）。§2.4：表名列「上传文件」改**不可点提示**。
  *
  * Phase 77 §2.2：本面板**删除「在线填报」入口**（连同「选择预设表格」弹窗一起下线）——
- * 填报唯一路径 = 「材料 / 提交记录」→ 档案详情抽屉「材料清单」→「+ 新增材料」→「修改」。
+ * 填报唯一路径 = 「材料 / 提交记录」→ 档案详情抽屉「材料清单」→ 材料行的「修改」。
+ * （Phase 240 起材料清单的「+ 新增材料」入口已下线，材料由系统按任务铺。）
  *
- * 第一个页签（Phase 32 起可见名为「我维护中的档案」，内部 `name` 仍为 `pending` 不动）
- * 就是原来独立的「我的档案」维护列表（Phase 24 的 `/maintenance/mine` 已删除，
- * 内容整块迁入这里），教师档案维护统一在档案中心完成。
+ * 「维护档案」页签（Phase 32 起可见名原为「我维护中的档案」，2026-11-18 改为「维护档案」，
+ * 内部 `name` 仍为 `pending` 不动）就是原来独立的「我的档案」维护列表（Phase 24 的
+ * `/maintenance/mine` 已删除，内容整块迁入这里），教师档案维护统一在档案中心完成。
  * 审核机制、档案落库方式、正式档号一律不变。
  *
  * Phase 34：列表加「类型」列（维护档案 / 项目档案）。
@@ -36,11 +38,13 @@
  * Phase 35：顶部新增「手动上传」主按钮 —— 只 `emit` 通知父组件（`ArchivesView`）
  * 打开同一个「上传档案」弹窗，**不在这里复制第二套上传逻辑**（仍走 createArchive + submitArchive）。
  *
- * Phase 178（`docs/phase178-archive-type-filter.md`）：页签上方加**档案类型三段筛选**
- * （全部 / 维护档案 / 项目档案），三个页签**共用一份** `typeFilter`；「全部」时按类型分组、
- * 单选时不显示组标题。纯前端过滤：切换筛选只重算 computed，**不发请求**（只有点刷新 /
- * 切页签才 `load()`）。判定口径统一在 `utils/archiveType.ts`（`PROJECT` → 项目，其余一律
- * 个人，含 `archive_type` 为 `null` 的老数据）；卡片类型文案「维护档案」同步改成「维护档案」。
+ * Phase 178：页签上方曾加**档案类型三段筛选**（全部 / 维护档案 / 项目档案）。
+ *
+ * **Phase 239（2026-11-20 用户裁决）已撤掉那排按钮** —— 用户原话：
+ * 「去掉配置我的维护档案，维护档案，项目档案等选项」。四个页签本身已按状态分桶，
+ * 类型区分由每行开头的「项目档案 / 维护档案」标签 + 列表内的类型分组标题承担。
+ * 判定口径仍统一在 `utils/archiveType.ts`（`PROJECT` → 项目，其余一律个人，
+ * 含 `archive_type` 为 `null` 的老数据）。
  */
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
@@ -50,7 +54,7 @@ import {
   type MaintenanceEntryBrief,
   type MaintenanceItem,
 } from '@/api/maintenance'
-import { revokeArchive } from '@/api/archives'
+import { revokeArchive, searchArchives, type ArchiveRow } from '@/api/archives'
 import { fetchMyReviewers } from '@/api/business'
 import { useAuthStore } from '@/stores/auth'
 // 维护项用维护链路自己的标签（Phase 68 起：草稿 / 已提交 / 已取消，没有「已锁定」；
@@ -70,20 +74,16 @@ import {
   uniqueQueryKey,
 } from '@/utils/realtimeQueries'
 import type { ArchiveTabKey } from '@/utils/archiveActions'
-// Phase 178：档案类型判定 / 计数 / 分组的**唯一真源**（与管理端「我维护的档案」共用）
+// Phase 178/239：档案类型判定 / 分组的**唯一真源**（与管理端「维护档案」共用）。
+// Phase 239 起只保留「分组」能力，`filterByType` / `countTypes` 随类型筛选按钮一起下线。
 import {
   archiveTypeOf,
-  countTypes,
-  filterByType,
   groupByType,
   PERSONAL_ARCHIVE_LABEL,
   PROJECT_ARCHIVE_LABEL,
-  type ArchiveTypeCounts,
-  type ArchiveTypeValue,
 } from '@/utils/archiveType'
 import RoleTag from '@/components/RoleTag.vue'
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
-import ArchiveTypeFilter from '@/components/ArchiveTypeFilter.vue'
 import { archiveDeadline } from '@/utils/archiveDeadline'
 // Phase 168：档案级动作（整档下载 / 删除）—— 与管理端**同一份**执行体
 import { downloadArchiveBundleToFile } from '@/utils/archiveDownload'
@@ -110,7 +110,11 @@ const emit = defineEmits<{
   'open-archive-tab': [archiveId: number, tab: ArchiveTabKey]
 }>()
 
-const activeTab = ref<'pending' | 'submitted' | 'archived'>('pending')
+/**
+ * 2026-11-18：默认落在**第一个页签「档案填报」** —— 它排在最前，就该是进页面看到的东西；
+ * 维护档案 / 已提交 / 已归档排在后面，按需切换（内部 `name` 不变，深链 `?tab=pending` 照旧可用）。
+ */
+const activeTab = ref<'pending' | 'submitted' | 'archived' | 'assigned'>('assigned')
 const items = ref<MaintenanceItem[]>([])
 
 /** Phase 161：切回本页 / 本页签时的新鲜期（30 秒内直接用缓存）。 */
@@ -157,7 +161,7 @@ async function loadMyReviewers(): Promise<void> {
  * 前端分桶（后端 `/maintenance/mine` 的 status 是单值过滤，这里一次拉全量再切分）。
  *
  * Phase 31 口径对齐：退回的档案 = **可继续修改重提**，与档案端一致算进
- * 第一个页签桶（页面可见名「我维护中的档案」），不该躺在「已提交」里让教师以为在审核队列。
+ * 「维护档案」桶（原可见名「我维护中的档案」），不该躺在「已提交」里让教师以为在审核队列。
  * Phase 200 §2A：退回后状态就是 `draft`，不再有 `rejected` 需要单独归桶。
  */
 /**
@@ -192,7 +196,7 @@ const pendingRows = computed<ArchiveRowView[]>(() => {
   const orphans: ArchiveRowView[] = []
   const groups = new Map<number, MaintenanceItem[]>()
   for (const item of items.value) {
-    // 2026-10-06 修复：已作废（cancelled）的材料不进「我维护中的档案」——
+    // 2026-10-06 修复：已作废（cancelled）的材料不进「维护档案」——
     // 作废 ≠ 待办；此前维护档案分支不判状态，作废项会一直挂在列表里。
     if (normalizeMaintenanceStatus(item.status) === 'cancelled') continue
     if (isProjectItem(item)) {
@@ -360,48 +364,22 @@ watch(archivedYearOptions, (years) => {
 })
 
 /* ---------------------------------------------------------------------------
- * Phase 178：档案类型筛选（**三个页签共用一份** `typeFilter`）。
+ * Phase 178 → Phase 239：**类型筛选按钮已撤**（用户 2026-11-20 裁决）。
  *
- * - 纯前端过滤：切换筛选只重算 computed，**不发任何请求**；只有点「刷新」/ 切页签才 `load()`；
- * - 判定口径统一从 `utils/archiveType.ts` 取（`PROJECT` → 项目档案，其余一律维护档案，
- *   含 `archive_type` 为 `null` 的老数据），本组件**不写第二份 `=== 'PROJECT'`**；
- * - 「已归档」是「年份 ∩ 类型」：先按年（现有逻辑不动），再按类型；
- * - 计数按**当前页签**统计（切页签数字跟着变，所见即所得）。
+ * 「全部 / 维护档案 / 项目档案」那排按钮是冗余的 —— 四个页签本身已按状态分桶，
+ * 类型区分由每行开头的「项目档案 / 维护档案」标签承担。这里只保留**分组**：
+ * 列表仍按类型分成两段（组标题），但不再有筛选、不再有计数。
+ *
+ * 判定口径仍统一从 `utils/archiveType.ts` 取，本组件**不写第二份 `=== 'PROJECT'`**
+ * （「已归档」页签先按年筛，再按类型分组；年份逻辑原样不动）。
  * ------------------------------------------------------------------------- */
-const typeFilter = ref<ArchiveTypeValue>('all')
 
 /** 「我维护中」是聚合视图，类型挂在**代表行** `.item` 上（另两个页签就是 `MaintenanceItem` 本身）。 */
 const isPendingProjectRow = (row: ArchiveRowView): boolean => archiveTypeOf(row.item) === 'project'
 
-/** 当前页签**按类型过滤后**的行 —— 空态与「全部 = 个人 + 项目」都以它为准。 */
-const pendingTypeRows = computed(() =>
-  filterByType(typeFilter.value, pendingRows.value, isPendingProjectRow),
-)
-const submittedTypeRows = computed(() =>
-  filterByType(typeFilter.value, submittedRows.value, isProjectItem),
-)
-const archivedTypeRows = computed(() =>
-  filterByType(typeFilter.value, archivedRowsFiltered.value, isProjectItem),
-)
-
-/** 「全部」模式才分组显示（单选模式只有一组，组标题是噪音）。 */
-const showTypeGroupHeaders = computed(() => typeFilter.value === 'all')
-
-const pendingGroups = computed(() => groupByType(pendingTypeRows.value, isPendingProjectRow))
-const submittedGroups = computed(() => groupByType(submittedTypeRows.value, isProjectItem))
-const archivedGroups = computed(() => groupByType(archivedTypeRows.value, isProjectItem))
-
-/**
- * 三段筛选上的数字 = 当前页签的行数。
- *
- * 「已归档」按**年份 ∩ 类型**的候选统计（即 `archivedRowsFiltered`），
- * 这样用户在「按年」筛过之后，`全部 = 个人 + 项目` 依然对得上。
- */
-const typeCounts = computed<ArchiveTypeCounts>(() => {
-  if (activeTab.value === 'pending') return countTypes(pendingRows.value, isPendingProjectRow)
-  if (activeTab.value === 'submitted') return countTypes(submittedRows.value, isProjectItem)
-  return countTypes(archivedRowsFiltered.value, isProjectItem)
-})
+const pendingGroups = computed(() => groupByType(pendingRows.value, isPendingProjectRow))
+const submittedGroups = computed(() => groupByType(submittedRows.value, isProjectItem))
+const archivedGroups = computed(() => groupByType(archivedRowsFiltered.value, isProjectItem))
 
 /**
  * Phase 73 补丁 2（2026-10-07）：材料列的「材料 / 提交记录」**不再弹「年度记录」对话框** ——
@@ -540,12 +518,12 @@ function archivedCardMeta(row: MaintenanceItem): string[] {
  * 首次打开：以当前值为基线、**不亮**（老用户不该一登录就一屏红点）
  * ```
  *
- * 只挂在「我维护中的档案」：「已提交」是等别人审、「已归档」是已完成，都不是「有新东西
+ * 只挂在「维护档案」：「已提交」是等别人审、「已归档」是已完成，都不是「有新东西
  * 需要你看一眼」。记录按 `userId` 隔离，存 `localStorage`（本轮不建表，见 `utils/newBadge`）。
  */
 const NEW_KEY = 'teacher-pending' as const
 
-/** 当前「我维护中的档案」的档案 id（孤儿行 `archive_id === null` 不参与）。 */
+/** 当前「维护档案」页签的档案 id（孤儿行 `archive_id === null` 不参与）。 */
 const pendingArchiveIds = computed(() =>
   pendingRows.value
     .map((row) => row.archive_id)
@@ -613,11 +591,79 @@ const itemsQuery = defineRealtimeQuery<MaintenanceItem[]>(uniqueQueryKey('archiv
 })
 
 /**
+ * 2026-11-17：**「档案填报」页签**（原叫「分配给我的」，2026-11-18 改名并排到第一）。
+ *
+ * ```text
+ * 场景   教研室主任把台账档案的负责人改成某位教师（= 分配）
+ * 问题   这些档案不是维护项，`listMyMaintenanceItems` 一条都列不出来 ——
+ *        主任那边"分配成功"，教师界面上却没有任何入口（只能等通知或深链）
+ * 做法   独立页签，直接查 `archive`：负责人 = 我 ∧ 项目档案
+ * ```
+ *
+ * 为什么不并进前三个页签：那三个页签的数据是 `MaintenanceItem`（维护链路的口径，
+ * 带截止日 / 逾期 / 材料状态），项目档案是 `ArchiveRow`，字段与动作都不同。
+ * 硬合并要么造一层适配、要么把两套状态语义搅在一起 —— 独立页签更清楚。
+ */
+const assignedRows = ref<ArchiveRow[]>([])
+
+const assignedQuery = defineRealtimeQuery<ArchiveRow[]>(
+  uniqueQueryKey('archives:teacher-assigned'),
+  {
+    topics: ['archives'],
+    ttlMs: FRESH_TTL_MS,
+    load: () =>
+      fetchAllPages((page, pageSize) =>
+        searchArchives({
+          responsible_user_id: authStore.profile.id ?? undefined,
+          archive_type: 'PROJECT',
+          page,
+          page_size: pageSize,
+        }),
+      ),
+    apply: (rows) => {
+      assignedRows.value = rows
+    },
+    onError: (err) => {
+      assignedRows.value = []
+      notifyError(err instanceof Error ? err.message : '加载分配给本人的档案失败')
+    },
+  },
+)
+
+/** 分配给本人的档案：按状态分三组展示，草稿排最前（那才是要他动手的）。 */
+const ASSIGNED_ORDER: Record<string, number> = { draft: 0, submitted: 1, archived: 2 }
+
+const assignedSorted = computed(() =>
+  [...assignedRows.value].sort((a, b) => {
+    const rank = (ASSIGNED_ORDER[String(a.status)] ?? 9) - (ASSIGNED_ORDER[String(b.status)] ?? 9)
+    return rank !== 0 ? rank : b.id - a.id
+  }),
+)
+
+const assignedLoading = assignedQuery.loading
+
+/** 「档案填报」卡片第二行：编号 · 栏目 · 学年。 */
+/**
+ * 「档案填报」卡片第二行：**只留编号**（2026-11-18 用户裁决「只显示编号 档案名称」）。
+ *
+ * 栏目与学年原本也铺在这一行，但教师进这个页签只需要认「是哪一份、编号多少」——
+ * 栏目是他要填的内容本身，学年在编号里已经带（`…-202600-…`），再铺一遍就是噪声。
+ */
+function assignedMeta(row: ArchiveRow): string[] {
+  return [`编号：${row.archive_no ?? '—'}`]
+}
+
+/**
  * 拉三页签的数据（保留原名字：`刷新` 按钮 / `@tab-change` / 父级 `reload()` 都在用）。
  *
  * `force`：这是**用户主动要新数据**（点刷新、切页签），不复用在飞请求。
+ * 停在「档案填报」页签时，刷新刷的是那条查询（两套数据源）。
  */
 async function load(): Promise<void> {
+  if (activeTab.value === 'assigned') {
+    await assignedQuery.refresh({ force: true })
+    return
+  }
   await itemsQuery.refresh({ force: true })
 }
 
@@ -630,19 +676,26 @@ const loading = itemsQuery.loading
  * ```text
  * reload()        无条件重拉（父级明确要求新数据）
  * refreshIfStale() 脏了 / 超 TTL 才拉（切回 keep-alive 页签时用）
- * setTab(tab)     只接受三个真实页签，未知值忽略（深链 `?tab=xxx` 不炸页面）
+ * setTab(tab)     只接受四个真实页签，未知值忽略（深链 `?tab=xxx` 不炸页面）
  * refreshDot()    父级切页签时重算红点
  * ```
  */
+const TEACHER_TABS = ['pending', 'submitted', 'archived', 'assigned'] as const
+
 function setTab(tab: string): void {
-  if (!['pending', 'submitted', 'archived'].includes(tab)) return
-  activeTab.value = tab as 'pending' | 'submitted' | 'archived'
+  if (!(TEACHER_TABS as readonly string[]).includes(tab)) return
+  activeTab.value = tab as (typeof TEACHER_TABS)[number]
 }
 
 async function refreshIfStale(): Promise<void> {
   // 列表和「我有没有审核人」都要按 TTL 补：后者决定提交按钮文案，
   // 断线期间漏掉 review-grants 事件时，切回来仍可能是旧文案。
-  await Promise.all([itemsQuery.ensureFresh(), reviewersQuery.ensureFresh()])
+  // 2026-11-17：分配给本人的项目档案也按 TTL 补（主任改派后不刷新会看到旧归属）。
+  await Promise.all([
+    itemsQuery.ensureFresh(),
+    reviewersQuery.ensureFresh(),
+    assignedQuery.ensureFresh(),
+  ])
 }
 
 defineExpose({ reload: load, setTab, refreshDot: refreshPendingDot, refreshIfStale })
@@ -738,13 +791,18 @@ function openArchivedDetail(row: MaintenanceItem): void {
 onMounted(() => {
   itemsQuery.activate()
   reviewersQuery.activate()
-  void load()
+  assignedQuery.activate()
+  // 2026-11-18：默认落地页签是「档案填报」，但维护档案那条也必须先备好 ——
+  // 否则切到「维护档案」时会看到空列表（`load()` 只刷当前页签那一条数据源）。
+  void itemsQuery.refresh({ force: true })
+  void assignedQuery.refresh({ force: true })
   void loadMyReviewers()
 })
 
 onBeforeUnmount(() => {
   itemsQuery.dispose()
   reviewersQuery.dispose()
+  assignedQuery.dispose()
 })
 </script>
 
@@ -760,19 +818,59 @@ onBeforeUnmount(() => {
     </div>
 
     <!--
-      Phase 178：档案类型筛选 —— 三个页签**共用一份** `typeFilter`（放在页签上方）。
-      纯前端过滤，切换不发请求；数字按当前页签统计。
+      Phase 239（2026-11-20 用户裁决）：撤掉「全部 / 维护档案 / 项目档案」类型筛选。
+      四个页签本身已按状态分桶（档案填报 / 维护档案 / 已提交 / 已归档），
+      类型区分由每行开头的「项目档案」标签承担 —— 多一层筛选只是噪音。
     -->
-    <div class="type-filter-bar">
-      <ArchiveTypeFilter v-model="typeFilter" :counts="typeCounts" />
-    </div>
 
     <el-tabs v-model="activeTab" @tab-change="load">
-      <!-- 待维护：原「我的档案」维护列表 -->
+      <!--
+        2026-11-18：**「档案填报」排在最前**（原「分配给我的」改名为「档案填报」）。
+
+        教研室主任把台账档案的负责人改成某位教师后，它落在 `archive.responsible_user_id`，
+        不属于维护项 —— 后面三个页签（数据源 `listMyMaintenanceItems`）列不出来。
+        教师真正要动手的就是这一批，所以放在第一个页签并设为默认落地页；
+        点卡片直接进档案详情抽屉的「材料清单」。
+      -->
+      <el-tab-pane name="assigned">
+        <template #label>
+          <span class="tab-label">
+            档案填报
+            <el-tag
+              v-if="assignedRows.length"
+              size="small"
+              type="info"
+              effect="plain"
+              class="tab-count"
+            >
+              {{ assignedRows.length }}
+            </el-tag>
+          </span>
+        </template>
+        <div v-loading="assignedLoading" class="card-list">
+          <ArchiveCompactRow
+            v-for="row in assignedSorted"
+            :key="row.id"
+            type-label="项目档案"
+            type-tag="primary"
+            :name="row.name"
+            :status-text="archiveStatusText(row.status)"
+            :status-tag="archiveStatusTag(row.status)"
+            :meta-items="assignedMeta(row)"
+            @open="emit('open-archive-tab', row.id, 'content')"
+          />
+          <p v-if="!assignedLoading && !assignedRows.length" class="empty-hint">
+            暂无需要你填报的档案
+          </p>
+        </div>
+      </el-tab-pane>
+
+      <!-- 维护档案：原「我维护中的档案」维护列表（2026-11-18 改名） -->
       <el-tab-pane name="pending">
         <template #label>
           <span class="tab-label">
-            我维护中的档案
+            <!-- 2026-11-18：文案「我维护中的档案」→「维护档案」（内部 name 仍是 pending） -->
+            维护档案
             <!--
               Phase 158：**改口径** —— 红点 = 「自上次查看后多了新档案」，不再是待办数量。
               页签上一律**不显示数字**（`TabDot` 是纯小圆点）。
@@ -785,7 +883,7 @@ onBeforeUnmount(() => {
         <!-- Phase 178：「全部」模式按类型分组；单选模式不显示组标题（只有一组，标题是噪音） -->
         <div v-loading="loading" class="card-list">
           <template v-for="group in pendingGroups" :key="group.key">
-            <p v-if="showTypeGroupHeaders" class="type-group-title">
+            <p class="type-group-title">
               {{ group.label }}（{{ group.rows.length }}）
             </p>
             <ArchiveCompactRow
@@ -840,7 +938,7 @@ onBeforeUnmount(() => {
               </template>
             </ArchiveCompactRow>
           </template>
-          <p v-if="!loading && !pendingTypeRows.length" class="empty-hint">暂无维护中的档案</p>
+          <p v-if="!loading && !pendingRows.length" class="empty-hint">暂无维护中的档案</p>
         </div>
       </el-tab-pane>
 
@@ -852,7 +950,7 @@ onBeforeUnmount(() => {
         </template>
         <div v-loading="loading" class="card-list">
           <template v-for="group in submittedGroups" :key="group.key">
-            <p v-if="showTypeGroupHeaders" class="type-group-title">
+            <p class="type-group-title">
               {{ group.label }}（{{ group.rows.length }}）
             </p>
             <ArchiveCompactRow
@@ -867,7 +965,7 @@ onBeforeUnmount(() => {
               @open="onSubmittedRowClick(row)"
             />
           </template>
-          <p v-if="!loading && !submittedTypeRows.length" class="empty-hint">暂无已提交的档案</p>
+          <p v-if="!loading && !submittedRows.length" class="empty-hint">暂无已提交的档案</p>
         </div>
       </el-tab-pane>
 
@@ -907,7 +1005,7 @@ onBeforeUnmount(() => {
         </div>
         <div v-loading="loading" class="card-list">
           <template v-for="group in archivedGroups" :key="group.key">
-            <p v-if="showTypeGroupHeaders" class="type-group-title">
+            <p class="type-group-title">
               {{ group.label }}（{{ group.rows.length }}）
             </p>
             <ArchiveCompactRow
@@ -943,7 +1041,7 @@ onBeforeUnmount(() => {
               </template>
             </ArchiveCompactRow>
           </template>
-          <p v-if="!loading && !archivedTypeRows.length" class="empty-hint">
+          <p v-if="!loading && !archivedRowsFiltered.length" class="empty-hint">
             {{ archivedYear === null ? '暂无已归档档案' : '该年份暂无归档' }}
           </p>
         </div>
@@ -969,6 +1067,12 @@ onBeforeUnmount(() => {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+}
+
+/* 「档案填报」页签右上角的条数（其他三个页签只用红点，不显示数字） */
+.tab-count {
+  transform: scale(0.85);
+  transform-origin: left center;
 }
 
 /* 2026-10-17：已归档页签的按年筛选条 */
@@ -1018,11 +1122,7 @@ onBeforeUnmount(() => {
 }
 
 /* Phase 178：类型筛选条（页签上方；三个页签共用） */
-.type-filter-bar {
-  display: flex;
-  align-items: center;
-  margin-bottom: 8px;
-}
+
 
 /* Phase 178：「全部」模式下的小组标题（维护档案 / 项目档案） */
 .type-group-title {

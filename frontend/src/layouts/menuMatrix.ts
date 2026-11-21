@@ -6,11 +6,11 @@
  * 测试会立刻红，而不是等人肉点一遍。
  *
  * ```text
- * 教师：       工作台 / 档案中心（三页签：我维护中的档案 · 已提交 · 已归档）
+ * 教师：       工作台 / 档案中心（四页签：档案填报 · 维护档案 · 已提交 · 已归档）
  *                  / 手动上传（/archives?manual=1，archive:create）
- * 教研室管理员： 工作台 / 项目中心（扁平，无子菜单）/ 档案中心 / 统计分析 / **人员** / 表格库与配置
+ * 教研室管理员： 工作台 / 项目中心（扁平，无子菜单）/ 档案中心 / 统计分析 / **人员** / 表格配置
  *                  （Phase 179：该页已瘦身成只有人员，菜单文案随之改「人员」，见 `resolveOrgMenuTitle`）
- * 学院管理员：   工作台 / 项目管理（扁平，无子菜单）/ 档案中心 / 统计分析 / 人员与组织 / 表格库与配置
+ * 学院管理员：   工作台 / 项目管理（扁平，无子菜单）/ 档案中心 / 统计分析 / 人员与组织 / 表格配置
  * 超级管理员：   档案中心 / 统计分析 / 组织与人员 / 配置中心 / 系统参数 / 日志审计
  *                  （**全部一级、无 children**，Phase 40）
  * ```
@@ -78,8 +78,10 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
     { title: '档案中心', index: '/archives', permission: 'archive:view' },
     // Phase 70：删除教师「基础信息」菜单页（所属组织 + 可用表格）——组织/角色/权限
     // 已在「个人中心」呈现，可用表格在填报流程里按需预览，独立页是死功能。
-    // Phase 41：教师左侧**不再有「手动上传」菜单**——入口只保留在档案中心右上角按钮
-    // （`/archives?manual=1` 仍可内部复用：深链与 TeacherArchiveTabs 按钮都开同一个上传弹窗）。
+    // Phase 41：教师左侧**不再有「手动上传」菜单**。
+    // Phase 228（2026-11-20 用户口径）：档案中心工具栏的「上传档案」按钮也已摘掉 ——
+    // 材料上传统一在「具体档案 → 材料清单」里按条目做；
+    // `/archives?manual=1` 仅作内部深链复用（教师端「手动上传」按钮仍开同一个弹窗）。
   ],
   DEPARTMENT_ADMIN: [
     { title: '统计分析', index: '/statistics', permission: 'statistics:view' },
@@ -93,7 +95,7 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
     },
     { title: '档案中心', index: '/archives', permission: 'archive:view' },
     { title: '人员与组织', index: '/org-permission?tab=members', permission: 'department:view' },
-    { title: '表格库与配置', index: '/config-center', permission: 'form:view' },
+    { title: '表格配置', index: '/config-center', permission: 'form:view' },
   ],
   COLLEGE_ADMIN: [
     { title: '统计分析', index: '/statistics', permission: 'statistics:view' },
@@ -107,7 +109,7 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
     },
     { title: '档案中心', index: '/archives', permission: 'archive:view' },
     { title: '人员与组织', index: '/org-permission?tab=members', permission: 'department:view' },
-    { title: '表格库与配置', index: '/config-center', permission: 'form:view' },
+    { title: '表格配置', index: '/config-center', permission: 'form:view' },
   ],
   // Phase 40：超管**全部一级扁平项，没有 children**（删「基础配置」「系统治理」两个父菜单）。
   // 路由与权限不变；「配置中心」内部 Tab 也不变（表格库 / 学年 / 角色权限 / 审核授权仍在其中）。

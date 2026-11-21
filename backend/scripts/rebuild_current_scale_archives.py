@@ -251,7 +251,7 @@ def _number_value(label: str, year: int, seq: int, row_index: int) -> int:
 def _rich_markdown(form_name: str, label: str, year: int, seq: int, owner: str) -> str:
     return (
         f"### 基本情况\n"
-        f"{year}年度，软件教研室围绕“{form_name}”开展{label}相关工作，由{owner}牵头组织，"
+        f"{year}年度，计算机应用教研室围绕“{form_name}”开展{label}相关工作，由{owner}牵头组织，"
         f"参与教师按照教学计划分工落实，过程材料完整、责任明确。\n\n"
         f"### 主要做法\n"
         f"1. 对标专业人才培养方案，梳理本年度教学任务和课程建设重点，形成任务清单。\n"

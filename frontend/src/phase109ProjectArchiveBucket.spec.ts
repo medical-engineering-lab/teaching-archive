@@ -66,7 +66,7 @@ import TeacherArchiveTabs from '@/components/TeacherArchiveTabs.vue'
 /** 源码审查：先剥掉注释，避免自家注释里的旧写法把 `not.toContain` 误命中。 */
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   const raw = readFileSync(filePath, 'utf-8')
   return raw
     .replace(/\/\*[\s\S]*?\*\//g, '') // 块注释（含 script 顶部 JSDoc）

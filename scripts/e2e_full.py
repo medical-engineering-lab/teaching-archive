@@ -206,7 +206,13 @@ def main() -> int:  # noqa: C901
     college_map = {c.get("code"): c for c in colleges}
     c_jx = (college_map.get("C-JX") or {}).get("id")
     c_dz = (college_map.get("C-DZ") or {}).get("id")
-    check("A", "学院列表 ≥2", status == 200 and len(colleges) >= 2, f"{len(colleges)} 个 {brief(body)}")
+    # 2026-11-17：组织合并为单一学院「医学信息学系」，学院列表不再有第二个学院。
+    check(
+        "A",
+        "学院列表为单一「医学信息学系」",
+        status == 200 and len(colleges) == 1 and colleges[0].get("name") == "医学信息学系",
+        f"{len(colleges)} 个 {brief(body)}",
+    )
 
     status, body = req("GET", f"/rooms?college_id={c_jx}&page=1&page_size=100", super_t)
     rooms_jx = items_of(body)
@@ -261,7 +267,7 @@ def main() -> int:  # noqa: C901
     created_college_user = None
     created_room_user = None
     check("B", "新增教师（带教研室）", status == 200 and body.get("code") == 0 and bool(uid), brief(body))
-    check("B", "新增结果回显教研室名称", created.get("department_name") == "软件教研室", str(created.get("department_name")))
+    check("B", "新增结果回显教研室名称", created.get("department_name") == "计算机应用教研室", str(created.get("department_name")))
     check("B", "新增结果默认角色 TEACHER", [r.get("code") for r in created.get("roles", [])] == ["TEACHER"], str(created.get("roles")))
 
     status, body = req("POST", "/users", super_t, json_body={"username": uname, "employee_no": empno + "X", "real_name": "重复"})
@@ -327,13 +333,25 @@ def main() -> int:  # noqa: C901
         check("C", "学院管理员在本院建人成功", status == 200 and body.get("code") == 0, brief(body))
         created_college_user = new_college_user
 
+        # 2026-11-17：合并为单一学院后没有「第二个学院」可越，改用**院外/不存在学院**验同一道闸门
+        outside_college = c_dz or 999999
         status, body = req(
             "POST",
             "/users",
             tokens["college"],
-            json_body={"username": uname + "x", "employee_no": empno + "x", "real_name": "跨院越权", "college_id": c_dz},
+            json_body={
+                "username": uname + "x",
+                "employee_no": empno + "x",
+                "real_name": "跨院越权",
+                "college_id": outside_college,
+            },
         )
-        check("C", "学院管理员跨院建人被拒", status >= 400 or body.get("code") != 0, brief(body))
+        check(
+            "C",
+            "学院管理员跨院建人被拒" if c_dz else "学院管理员建人到院外/无效学院被拒",
+            status >= 400 or body.get("code") != 0,
+            brief(body),
+        )
 
         if created_college_user:
             token_c, _ = login(uname + "c", "123456")

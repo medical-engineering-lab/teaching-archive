@@ -34,11 +34,13 @@ from app.core.storage_drivers import get_storage_driver
 from app.schemas.forms import (
     DraftSaveRequest,
     DraftSaveResult,
+    FormCreate,
     FormDetailRead,
     FormInstanceRead,
     FormRead,
     FormTopicRead,
     FormTopicsUpdate,
+    FormUpdate,
     InstanceForFormRequest,
 )
 from app.services import archive_service, form_pdf_service, form_service
@@ -49,6 +51,8 @@ router = APIRouter(tags=["archive-forms"], dependencies=[Depends(enforce_write_s
 _form_view_checker = require_permissions("form:view")
 # 阶段六 6.1：主题归属属配置中心结构管理（不新增权限码）
 _form_topic_manage_checker = require_permissions("archive_category:update")
+# 2026-11-18「表格配置」：表目录行本身的增删改（仅学院管理员与超管）
+_form_manage_checker = require_permissions("form:manage")
 
 
 @router.get(
@@ -108,6 +112,85 @@ async def replace_form_topics(
         meta=request_meta(request.scope),
     )
     return success([item.model_dump() for item in items])
+
+
+# --------------------------------------------------------------------------- #
+# 2026-11-18「表格配置」：表目录行增删改（表号 / 表名 / 类型）
+# --------------------------------------------------------------------------- #
+
+
+@router.post(
+    "/archive-forms",
+    response_model=ApiResponse[FormRead],
+    summary="新增表格",
+    description=(
+        "只建目录行（表号 / 表名 / 结构类型）；字段定义仍走模板版本。"
+        "表号 `S9-1` 会拆成主题内序号，`T99` 为无主题表号；重号返回 409。"
+    ),
+)
+async def create_form(
+    payload: FormCreate,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_manage_checker),
+) -> dict:
+    data = await form_service.create_form(
+        session,
+        principal=principal,
+        payload=payload,
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump())
+
+
+@router.put(
+    "/archive-forms/{form_id}",
+    response_model=ApiResponse[FormRead],
+    summary="编辑表格",
+    description=(
+        "表号 / 表名 / 结构类型可改；`status` 传 0/1 即停用或启用。"
+        "内部 `form_no` 不随表号变化（历史档案引用它），只有无主题的表才会同步。"
+    ),
+)
+async def update_form(
+    form_id: int,
+    payload: FormUpdate,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_manage_checker),
+) -> dict:
+    data = await form_service.update_form(
+        session,
+        principal=principal,
+        form_id=form_id,
+        payload=payload,
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump())
+
+
+@router.delete(
+    "/archive-forms/{form_id}",
+    response_model=ApiResponse[FormRead],
+    summary="停用表格（软删）",
+    description=(
+        "只置 `status=0`，不物理删除 —— 表格被档案 / 材料 / 维护配置引用时硬删会让历史数据指向空记录。"
+        "停用后目录列表不再出现，历史档案与已填写的材料照旧可读；可用 `PUT` 传 `status=1` 启用回来。"
+    ),
+)
+async def deactivate_form(
+    form_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_manage_checker),
+) -> dict:
+    data = await form_service.deactivate_form(
+        session,
+        principal=principal,
+        form_id=form_id,
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump())
 
 
 @router.get(
@@ -447,3 +530,107 @@ async def get_form_detail(
 ) -> dict:
     data = await form_service.get_form_detail(session, form_id=form_id)
     return success(data.model_dump())
+
+
+# --------------------------------------------------------------------------- #
+# Phase 241：表格「附件列」的佐证 PDF（表81「佐证」一格一份）
+# --------------------------------------------------------------------------- #
+@router.post(
+    "/archive-forms/instances/{instance_id}/field-attachments",
+    response_model=ApiResponse[dict],
+    summary="上传佐证 PDF（附件列）",
+    description=(
+        "Phase 241：重复表的 `field_type='attachment'` 列，**一格一份 PDF**。"
+        "写权限与保存草稿同一套闸门（本人 / 超管；审核中一律 409/403）。"
+        "`replace_attachment_id` 传当前附件 id 表示「换一份」——旧行软删。"
+        "返回可直接写进 `content` 行里的 `{attachment_id, file_name, file_size}`。"
+    ),
+)
+async def upload_field_attachment(
+    instance_id: int,
+    request: Request,
+    field_key: str = Query(..., min_length=1, max_length=50, description="字段 key（如 col8）"),
+    replace_attachment_id: int | None = Query(
+        None, ge=1, description="替换目标：被换掉的附件 id（软删）"
+    ),
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    from app.services import form_field_attachment_service
+
+    form_data = await request.form()
+    upload = form_data.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise bad_request("缺少文件（multipart 字段名 file）", ErrorCode.INVALID_PARAMETER)
+    data: bytes = await upload.read()
+    result = await form_field_attachment_service.upload_pdf(
+        session,
+        principal=principal,
+        instance_id=int(instance_id),
+        field_key=str(field_key),
+        file_name=getattr(upload, "filename", "") or "佐证.pdf",
+        data=data,
+        replace_attachment_id=replace_attachment_id,
+        meta=request_meta(request.scope),
+    )
+    return success(result)
+
+
+@router.delete(
+    "/archive-forms/field-attachments/{attachment_id}",
+    response_model=ApiResponse[dict],
+    summary="删除佐证 PDF（软删）",
+    description="Phase 241：只软删附件行，文件本体保留（与材料附件同口径）。",
+)
+async def delete_field_attachment(
+    attachment_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    from app.services import form_field_attachment_service
+
+    data = await form_field_attachment_service.delete_attachment(
+        session,
+        principal=principal,
+        attachment_id=int(attachment_id),
+        meta=request_meta(request.scope),
+    )
+    return success(data)
+
+
+@router.get(
+    "/archive-forms/field-attachments/{attachment_id}/file",
+    summary="读取佐证 PDF（预览 / 下载）",
+    description=(
+        "Phase 241：`inline=true` 浏览器内联预览，默认下载。"
+        "可见性由实例级读权限决定（与填报页同一判据）。"
+    ),
+)
+async def get_field_attachment_file(
+    attachment_id: int,
+    inline: bool = Query(False),
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> StreamingResponse:
+    from app.services import form_field_attachment_service
+
+    row = await form_field_attachment_service.resolve_for_read(
+        session, principal=principal, attachment_id=int(attachment_id)
+    )
+    driver = get_storage_driver()
+    if not driver.exists(row.storage_path):
+        raise bad_request("附件文件不存在", ErrorCode.FILE_NOT_FOUND)
+    disposition = "inline" if inline else "attachment"
+
+    def _stream() -> Any:  # noqa: ANN202 - StreamingResponse 迭代器
+        yield from driver.open_stream(row.storage_path)
+
+    return StreamingResponse(
+        _stream(),
+        media_type="application/pdf",
+        headers={
+            "Content-Disposition": f"{disposition}; filename*=UTF-8''{quote(row.file_name)}",
+            "X-Original-Filename": quote(row.file_name),
+        },
+    )

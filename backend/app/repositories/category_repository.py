@@ -85,6 +85,41 @@ async def get_names(session: AsyncSession, ids: list[int]) -> dict[int, str]:
     return {row[0]: row[1] for row in result.all()}
 
 
+async def get_names_and_codes(session: AsyncSession, ids: list[int]) -> dict[int, tuple[str, str]]:
+    """按 id 批量取 `(栏目名, 栏目编码)`（2026-11-19）。
+
+    比 `get_names` 多要一个 `code`：档案列表行要把 `T02` 这类编码带给前端，
+    前端才能下载该条目的 word 空白表模板（`GET /archive-categories/{code}/template`）。
+    一次查询出两列，避免为了一个编码再打一次库。
+    """
+    valid = [i for i in ids if i]
+    if not valid:
+        return {}
+    stmt = select(ArchiveCategory.id, ArchiveCategory.name, ArchiveCategory.code).where(
+        ArchiveCategory.id.in_(valid)
+    )
+    result = await session.execute(stmt)
+    return {row[0]: (row[1], row[2]) for row in result.all()}
+
+
+async def list_brief(session: AsyncSession) -> list[tuple[int, int | None, str, str, int]]:
+    """返回 `(id, parent_id, code, name, level)` 全量（不含已删），用于把栏目折算成顶层主题。
+
+    2026-11-19（Phase 224）：表格的「主题」改为**由它所在栏目自动带出**（顶层分类 = level 1），
+    不再逐张表手工勾。折算只需要 id/parent/level 与展示用的 code/name，所以一次查齐，
+    调用方在内存里往上走父链即可，不必递归打库。
+    """
+    stmt = select(
+        ArchiveCategory.id,
+        ArchiveCategory.parent_id,
+        ArchiveCategory.code,
+        ArchiveCategory.name,
+        ArchiveCategory.level,
+    ).where(ArchiveCategory.deleted_at.is_(None))
+    result = await session.execute(stmt)
+    return [(row[0], row[1], row[2], row[3], row[4]) for row in result.all()]
+
+
 async def list_id_parent(session: AsyncSession) -> list[tuple[int, int | None]]:
     """返回 (id, parent_id) 全量，用于循环检测与后代 level 计算。"""
     stmt = select(ArchiveCategory.id, ArchiveCategory.parent_id).where(

@@ -49,7 +49,7 @@ gm_token, gm_csrf, gm_jar = login("GM", "gm")
 code, rows = call(gm_token, gm_jar, "GET", "/archives?page=1&page_size=50")
 items = rows["data"]["items"]
 print("当前档案:", [(r["id"], r["archive_no"], r["status"], r["department_name"]) for r in items])
-target = next((r for r in items if r["status"] == "archived" and r["department_name"] == "软件教研室"), None)
+target = next((r for r in items if r["status"] == "archived" and r["department_name"] == "计算机应用教研室"), None)
 if target is None:
     print("没有可用于验证的已归档档案，跳过")
     raise SystemExit(0)

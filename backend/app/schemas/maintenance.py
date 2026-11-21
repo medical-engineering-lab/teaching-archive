@@ -621,6 +621,11 @@ class ProjectCreate(BaseModel):
     # 2026-10-05：栏目不再由用户选（Phase 54）——留空时由服务层按
     # 所选第一张表的栏目 / 一级主题兜底解析；不能再强制必填（下发无表模式）。
     category_id: int | None = None
+    # 2026-11-19（用户口径）：下发弹窗的「档案类别」= 一级栏目（S1–S9）的 id。
+    # - 传了：学院**定了类别** → 档案落该类别，且锁 category_id（教研室只能在该类别下选表）；
+    # - 不传 = 选了「全部」→ 不限类别（类别不锁，档案按表格/兜底落点归类）。
+    # 与 `category_id` 分开：前者表达"类别（主题）"，后者是"落档栏目"，语义不同。
+    topic_id: int | None = Field(default=None, ge=1)
     department_ids: list[int] = Field(default_factory=list)
     owner_user_id: int | None = None
     deadline: dt.date | None = None

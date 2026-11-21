@@ -160,14 +160,14 @@ describe('教师菜单：手动上传（Phase 41 起不再做菜单项）', () =
     expect(titles('TEACHER')).not.toContain('手动上传')
   })
 
-  it('教师菜单里也不出现 /archives?manual=1 入口（改为档案中心右上角按钮）', () => {
+  it('教师菜单里也不出现 /archives?manual=1 入口（Phase 228 起上传只在「具体档案 → 材料清单」）', () => {
     const indexes = (MENU_MATRIX.TEACHER ?? []).map((i) => i.index)
     expect(indexes).not.toContain('/archives?manual=1')
-    // 档案中心本身仍在（上传按钮挂在那里）
+    // 档案中心本身仍在（深链与教师端「手动上传」按钮都还开同一个上传弹窗）
     expect(indexes).toContain('/archives')
   })
 
-  it('教师档案中心页签仍在（我维护中的档案 / 已提交 / 已归档由 TeacherArchiveTabs 渲染）', () => {
+  it('教师档案中心页签仍在（档案填报 / 维护档案 / 已提交 / 已归档由 TeacherArchiveTabs 渲染）', () => {
     expect(titles('TEACHER')).toContain('档案中心')
   })
 

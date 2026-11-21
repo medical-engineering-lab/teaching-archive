@@ -29,7 +29,9 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  // 2026-11-17：中文/空格路径下 `URL.pathname` 是百分号编码的，必须先解码，
+  // 否则 readFileSync 会拿到 `%E6%A1%A3%E6%A1%88` 这种不存在的路径。
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 /** 去掉注释（避免「只写在注释里」被当成实现）。 */
@@ -176,7 +178,7 @@ describe('Phase 156 §2.3：四个调用点都走 `openPdfPreview`', () => {
 
   it('进度提示沿用弹窗的 loading，不再各页自造「正在渲染」遮罩', () => {
     const dialog = stripComments(DIALOG)
-    expect(dialog).toContain('正在生成预览…（首次约 5 秒）')
+    expect(dialog).toContain('正在生成预览…（首次需转换，约 5–60 秒）')
     expect(dialog).toContain('v-loading="loading"')
     // `PdfViewer` 用 70vh（不是定高 520），保证弹窗里能看全一页
     expect(dialog).toContain('height="70vh"')
@@ -234,11 +236,11 @@ describe('Phase 161：已有文件不再有「重新上传文件」入口', () =
 
   it('在线表格材料没有任何文件入口（内容在填报页）', () => {
     const raw = stripComments(ENTRY)
-    expect(raw).toContain(
-      'v-if="isFileMaterial(row) && row.can_edit && row.attachment_count === 0"',
-    )
+    // Phase 234：守卫末尾多了 `&& !isReadonly`（档案中心分配视图的只读态），其余不变。
+    const GUARD = 'v-if="isFileMaterial(row) && row.can_edit && row.attachment_count === 0'
+    expect(raw).toContain(GUARD)
     // 「上传文件」按钮就在那条 `attachment_count === 0` 的守卫下
-    const idx = raw.indexOf('v-if="isFileMaterial(row) && row.can_edit && row.attachment_count === 0"')
+    const idx = raw.indexOf(GUARD)
     expect(idx).toBeGreaterThan(-1)
     expect(raw.slice(idx, idx + 400)).toContain('上传文件')
   })

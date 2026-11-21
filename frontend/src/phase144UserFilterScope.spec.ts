@@ -24,7 +24,7 @@ import { readFileSync } from 'node:fs'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -101,11 +101,11 @@ describe('Phase 145：负责人 = 级联（学院 → 教研室 → 人）', () 
     expect(view).toContain(
       'Boolean(responsibleDepartmentId.value || responsibleCollegeId.value)',
     )
-    // 同一行不许再出现第二套组织下拉：高级搜索里 学院 / 教研室 各只有一个 el-select
-    const advancedCard = view.slice(view.indexOf('class="advanced-card"'))
-    const card = advancedCard.slice(0, advancedCard.indexOf('</el-card>'))
-    expect(countOf(card, 'v-model="advanced.college_id"')).toBe(1)
-    expect(countOf(card, 'v-model="advanced.department_id"')).toBe(1)
+    // 同一套组织下拉全视图只许有一份：学院 / 教研室 各只有一个 el-select。
+    // 2026-11-18（phase214）：「教研室」下拉从高级卡片上移到主筛选栏（顶替下线的「栏目」），
+    // 断言从「卡片内各 1 个」放宽为「全视图各 1 个」—— 位置换了，「不给第二套」的契约不变。
+    expect(countOf(view, 'v-model="advanced.college_id"')).toBe(1)
+    expect(countOf(view, 'v-model="advanced.department_id"')).toBe(1)
   })
 
   it('②″ 教研管理员使用固定教研室，不依赖不可见的组织筛选', () => {

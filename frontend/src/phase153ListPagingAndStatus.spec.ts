@@ -21,7 +21,7 @@ import { fetchAllPages } from '@/utils/fetchAllPages'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
 }
 
@@ -125,7 +125,8 @@ describe('Phase 153 C2：三处列表不再静默截断', () => {
   it('配置页与教师端把 pageSize 交给工具函数', () => {
     expect(CONFIG).toContain('page_size: pageSize')
     expect(TEACHER).toContain('listMyMaintenanceItems({ page, page_size: pageSize })')
-    expect(PANEL).toContain('listSelfAssignments({ page, page_size: pageSize })')
+    // Phase 239：多传了 `include_archived`（「已归档」卡要用），分页参数形态不变
+    expect(PANEL).toContain('listSelfAssignments({ page, page_size: pageSize, include_archived: true })')
   })
 
   it('分发逻辑不变：配置页仍按角色/人员传参，状态筛选已下线', () => {

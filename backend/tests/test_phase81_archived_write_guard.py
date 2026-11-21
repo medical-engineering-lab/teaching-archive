@@ -453,11 +453,12 @@ async def test_can_rename_false_for_archived_owner(monkeypatch: pytest.MonkeyPat
 def test_frontend_rename_entry_reads_can_rename() -> None:
     root = Path(__file__).resolve().parents[2] / "frontend" / "src"
     text = (root / "components" / "ArchiveEntryContent.vue").read_text(encoding="utf-8")
-    assert "if (!row.can_rename) return" in text
-    assert ":class=\"{ 'is-editable': row.can_rename }\"" in text
-    assert '<el-icon v-if="row.can_rename"' in text
+    # Phase 234：三处判断都叠了只读态（`!isReadonly`），判据仍是 `can_rename`（不是 `can_edit`）。
+    assert "if (isReadonly.value || !row.can_rename) return" in text
+    assert ":class=\"{ 'is-editable': row.can_rename && !isReadonly }\"" in text
+    assert '<el-icon v-if="row.can_rename && !isReadonly"' in text
     # 操作列的「修改」（进填报页）**仍然**读 `can_edit`
-    assert 'v-if="row.can_edit"' in text
+    assert 'v-if="row.can_edit && !isReadonly"' in text
     # 名字列的编辑入口不再由 `can_edit` 派生
     assert ":class=\"{ 'is-editable': row.can_edit }\"" not in text
 

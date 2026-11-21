@@ -20,7 +20,7 @@ from io import BytesIO
 from typing import Any
 
 from openpyxl import Workbook
-from sqlalchemy import Select, delete, func, or_, select
+from sqlalchemy import Select, delete, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -40,6 +40,7 @@ from app.models.archive import (
     Archive,
     ArchiveFile,
     ArchiveMember,
+    ArchiveMemberAttachment,
     ArchiveRevision,
     ArchiveVersion,
 )
@@ -96,7 +97,7 @@ from app.schemas.versions import (
     VersionListResult,
     VersionRead,
 )
-from app.services import conversion_service, file_service
+from app.services import category_template_service, conversion_service, file_service
 
 MODULE = "archive"
 TARGET_TYPE = "archive"
@@ -186,11 +187,27 @@ class ArchiveAccessContext:
     item_responsible_id: int | None = None
     # Phase 70：项目档案成员（负责人 / 协作人）user_id 集合，用于「协作档案可见」。
     member_user_ids: frozenset[int] = frozenset()
+    # 2026-11-17：分配状态（`unassigned` = 院系级公共池）。默认 assigned，兼容既有调用方。
+    assign_status: str = "assigned"
 
 
 # --------------------------------------------------------------------------- #
 # 纯函数：可见性、所有权与状态规则
 # --------------------------------------------------------------------------- #
+def default_archive_mode_for_category(category: Any) -> str:
+    """栏目填报名 → 建档模式（2026-11-19）。
+
+    - `UPLOAD`（文件上传）：只能传附件 → `ATTACHMENT_ONLY`；
+    - `FORM` / `AUTO`，以及取不到类型：`FORM_AND_ATTACHMENT`（在线填表 + 附件，存量语义）。
+
+    只影响「没显式传 `archive_mode`」的建档；显式传值一律以调用方为准。
+    """
+    mode = str(getattr(category, "entry_mode", "") or "").upper()
+    if mode == "UPLOAD":
+        return "ATTACHMENT_ONLY"
+    return "FORM_AND_ATTACHMENT"
+
+
 def visibility_clauses(principal: Principal) -> tuple[VisibilityClause, ...]:
     """把主体翻译为可见性子句：组织范围或身份条款，任一命中即可见。"""
     if principal.data_scope == DataScope.ALL:
@@ -209,6 +226,12 @@ def visibility_clauses(principal: Principal) -> tuple[VisibilityClause, ...]:
         scope_clauses.append(VisibilityClause("college", principal.college_id))
     elif principal.data_scope == DataScope.DEPARTMENT and principal.department_id:
         scope_clauses.append(VisibilityClause("department", principal.department_id))
+        # 2026-11-17：院系级「未分配」公共池 —— 本院尚未下发教研室的档案，本院教研室主任
+        # 都能看到并认领；别院的公共池不可见（档案按组织分级保存、彼此独立）。
+        if principal.college_id:
+            scope_clauses.append(
+                VisibilityClause("unassigned_pool", principal.college_id)
+            )
     # 4.4 数据范围例外：每个例外节点一条子句（学院或教研室命中即可见）。
     for org_id in principal.scope_exception_org_ids:
         scope_clauses.append(VisibilityClause("exception_org", org_id))
@@ -243,9 +266,25 @@ def _in_org_range(principal: Principal, ctx: ArchiveAccessContext) -> bool:
     )
 
 
+def in_unassigned_pool(principal: Principal, ctx: ArchiveAccessContext) -> bool:
+    """2026-11-17：档案是否落在**本院院系级公共池**（`assign_status='unassigned'`）。
+
+    档案按组织分级保存：院系保存院系的档案（尚未下发教研室）、教研室保存本室档案，
+    彼此独立。公共池对本院教研室主任**只读可见**，写入仍限本室（`_in_org_range`）。
+    """
+    if str(getattr(ctx, "assign_status", "") or "") != "unassigned":
+        return False
+    if principal.data_scope not in (DataScope.COLLEGE, DataScope.DEPARTMENT):
+        return False
+    return principal.college_id is not None and ctx.college_id == principal.college_id
+
+
 def can_view(principal: Principal, ctx: ArchiveAccessContext) -> bool:
     """可见性：组织范围、本人上传/负责、有效授权、或关联任务项负责人。"""
     if _in_org_range(principal, ctx):
+        return True
+    # 2026-11-17：院系级「未分配」公共池对本院教研室主任**只读可见**（可认领）。
+    if in_unassigned_pool(principal, ctx):
         return True
     if ctx.uploader_id == principal.user_id or ctx.responsible_user_id == principal.user_id:
         return True
@@ -416,6 +455,185 @@ def revoke_blocked_reason(principal: Principal, archive: Any, ctx: ArchiveAccess
     if not can_revoke_archive(principal, archive, ctx):
         return "撤销只能在维护配置中由管理员操作"
     return None
+
+
+def can_reopen_archive(principal: Principal, archive: Any, ctx: ArchiveAccessContext) -> bool:
+    """2026-11-17：能否把**已归档**档案退回草稿重新编辑（不走版本链审核）。
+
+    口径（服务层闸门与前端能力位 `can_reopen` 同一真源）：
+
+    已归档 ∧ 未删除 ∧ 不在「修改中」（`review_kind` 为空）∧ 维护档案须 `lifecycle_status=active`
+    ∧（超管 ∨ 持 `archive:reopen` 且落在**默认**数据范围）。
+
+    与「申请修改」（`archive:amend`）的区别：那条路保留版本链与学院审核；本动作直接把状态
+    退回 `draft`，改完仍需重新提交审核归档 —— 适合"归档件填错了、整份退回重填"的场景。
+    """
+    if archive is None:
+        return False
+    if getattr(archive, "deleted_at", None) is not None:
+        return False
+    if str(getattr(archive.status, "value", archive.status)) != str(ArchiveStatus.ARCHIVED):
+        return False
+    if getattr(archive, "review_kind", None):
+        return False
+    if str(getattr(archive, "archive_type", "") or "") == str(ArchiveType.MAINTENANCE) and (
+        str(getattr(archive, "lifecycle_status", "") or "active") != "active"
+    ):
+        return False
+    if principal.is_super:
+        return True
+    return principal.has_permission("archive:reopen") and _in_default_org_range(principal, ctx)
+
+
+def reopen_blocked_reason(
+    principal: Principal, archive: Any, ctx: ArchiveAccessContext
+) -> str | None:
+    """「重新打开」按钮的阻塞原因；None = 可操作。文案直接展示给用户，按原因分流。"""
+    if can_reopen_archive(principal, archive, ctx):
+        return None
+    if getattr(archive, "deleted_at", None) is not None:
+        return "已删除档案不能重新打开，请先恢复"
+    status = str(getattr(archive.status, "value", archive.status))
+    if status == str(ArchiveStatus.VOID):
+        return "已作废档案不能重新打开"
+    if status != str(ArchiveStatus.ARCHIVED):
+        return "只有已归档档案可以重新打开"
+    if getattr(archive, "review_kind", None):
+        return "档案处于「修改中」，请先提交或废弃本轮修改"
+    if str(getattr(archive, "archive_type", "") or "") == str(ArchiveType.MAINTENANCE) and (
+        str(getattr(archive, "lifecycle_status", "") or "active") != "active"
+    ):
+        return "该维护档案已结束维护，不能重新打开"
+    return "无权重开该档案（仅超管与本院学院管理员可操作）"
+
+
+async def reopen_archive(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive_id: int,
+    reason: str | None,
+    meta: dict[str, Any],
+) -> ArchiveDetail:
+    """把已归档档案退回**草稿**（`archived → draft`），保留版本链与归档产物。
+
+    与原「申请修改」的区别：不生成新版本、不产生审核单；档案重新变成可编辑的草稿，
+    改完须重新提交 → 审核 → 归档。动作落操作日志（`UPDATE` + `detail.action=reopen`），
+    并推实时刷新信号。
+
+    `archived_at` 清空；`prev_status` / `review_*` 复位，避免残留上一轮审核痕迹。
+    """
+    archive = await _get_archive(session, archive_id, include_deleted=True)
+    ctx = await _context_for(session, principal, archive)
+    if not can_view(principal, ctx):
+        raise forbidden("超出数据范围，无法操作该档案", ErrorCode.DATA_SCOPE_DENIED)
+    if not can_reopen_archive(principal, archive, ctx):
+        raise forbidden(
+            reopen_blocked_reason(principal, archive, ctx) or "当前档案不能重新打开",
+            ErrorCode.FORBIDDEN,
+        )
+    previous_status = str(getattr(archive.status, "value", archive.status))
+    archive.status = str(ArchiveStatus.DRAFT)
+    archive.archived_at = None
+    archive.review_kind = None
+    archive.review_submitter_id = None
+    archive.prev_status = None
+    archive.edit_pdf_dirty = False
+    await session.flush()
+    # 退回草稿后任务项完成率会回落，与删除/撤销同样重算。
+    await _recalc_for_task_item(session, archive.task_item_id)
+    await _audit(
+        session,
+        principal,
+        OperationType.UPDATE,
+        target_id=archive.id,
+        target_name=f"{archive.archive_no} {archive.name}",
+        detail={"action": "reopen", "from_status": previous_status, "to_status": "draft",
+                "reason": reason or ""},
+        meta=meta,
+    )
+    await _emit_archives(session, archive, action="updated")
+    return await _to_detail(session, archive)
+
+
+def can_claim_archive(principal: Principal, archive: Any, ctx: ArchiveAccessContext) -> bool:
+    """2026-11-17：教研室主任能否把**院系级未分配**档案认领到本室。
+
+    口径：档案 `assign_status='unassigned'` ∧ 未删除 ∧ 与操作人同学院
+    ∧ 操作人是**教研室范围**（`DEPARTMENT` + 有 `department_id`）。
+
+    认领 = 把 `department_id` 改成本室、`assign_status` 置 `assigned`；
+    档案随之进入本室（此后只有本室能写，别室看不到）。
+    """
+    if archive is None or getattr(archive, "deleted_at", None) is not None:
+        return False
+    if str(getattr(archive, "assign_status", "assigned") or "assigned") != "unassigned":
+        return False
+    if principal.data_scope != DataScope.DEPARTMENT or principal.department_id is None:
+        return False
+    return principal.college_id is not None and ctx.college_id == principal.college_id
+
+
+def claim_blocked_reason(
+    principal: Principal, archive: Any, ctx: ArchiveAccessContext
+) -> str | None:
+    """「认领到本室」按钮的阻塞原因；None = 可认领。"""
+    if can_claim_archive(principal, archive, ctx):
+        return None
+    if archive is None:
+        return "档案不存在"
+    if getattr(archive, "deleted_at", None) is not None:
+        return "已删除档案不能认领"
+    if str(getattr(archive, "assign_status", "assigned") or "assigned") != "unassigned":
+        return "该档案已分配到教研室，无需认领"
+    if principal.data_scope != DataScope.DEPARTMENT or principal.department_id is None:
+        return "只有教研室管理员可以认领院系级档案"
+    if principal.college_id != ctx.college_id:
+        return "不能认领其他院系的档案"
+    return "当前不可认领"
+
+
+async def claim_archive(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive_id: int,
+    meta: dict[str, Any],
+) -> ArchiveDetail:
+    """把院系级未分配档案**认领到本室**（`unassigned → assigned`，归属改成本室）。
+
+    2026-11-17：档案按组织分级保存 —— 院系保存院系的档案、教研室保存本室的档案，
+    彼此独立。院系级档案先落在公共池（`assign_status='unassigned'`），由教研室主任认领。
+    """
+    archive = await _get_archive(session, archive_id, include_deleted=True)
+    ctx = await _context_for(session, principal, archive)
+    if not can_view(principal, ctx):
+        raise forbidden("超出数据范围，无法操作该档案", ErrorCode.DATA_SCOPE_DENIED)
+    if not can_claim_archive(principal, archive, ctx):
+        raise forbidden(
+            claim_blocked_reason(principal, archive, ctx) or "当前档案不能认领",
+            ErrorCode.FORBIDDEN,
+        )
+    previous_department = int(archive.department_id)
+    archive.department_id = int(principal.department_id or 0)
+    archive.assign_status = "assigned"
+    archive.updated_at = dt.datetime.now(tz=dt.UTC)
+    await session.flush()
+    await _audit(
+        session,
+        principal,
+        OperationType.UPDATE,
+        target_id=archive.id,
+        target_name=f"{archive.archive_no} {archive.name}",
+        detail={
+            "action": "claim",
+            "from_department_id": previous_department,
+            "to_department_id": archive.department_id,
+        },
+        meta=meta,
+    )
+    await _emit_archives(session, archive, action="updated")
+    return await _to_detail(session, archive)
 
 
 def can_restore(principal: Principal, ctx: ArchiveAccessContext) -> bool:
@@ -722,6 +940,7 @@ async def _contexts_for(
             grant_level=levels.get(a.id),
             item_responsible_id=item_responsible.get(a.task_item_id or 0),
             member_user_ids=frozenset(member_map.get(int(a.id), set())),
+            assign_status=str(getattr(a, "assign_status", "assigned") or "assigned"),
         )
         for a in archives
     }
@@ -945,13 +1164,16 @@ def _to_read(
     archive: Archive,
     *,
     category_names: dict[int, str],
+    category_codes: dict[int, str],
     dept_names: dict[int, str],
     labels: dict[int, tuple[str, str]],
     roles_map: dict[int, list[Any]],
     version_counts: dict[int, int],
     task_kinds: dict[int, str] | None = None,
     conversion_status: dict[int, str | None] | None = None,
+    template_codes: set[str] | None = None,
 ) -> ArchiveRead:
+    category_code = category_codes.get(archive.category_id)
     return ArchiveRead(
         id=archive.id,
         name=archive.name,
@@ -960,6 +1182,10 @@ def _to_read(
         archive_type=archive.archive_type,
         category_id=archive.category_id,
         category_name=category_names.get(archive.category_id),
+        # Phase 222：栏目编码 + 是否有 word 空白表模板 —— 前端「材料清单」据此给
+        # 「下载空白表模板」入口（文件上传类档案没有在线表格，模板就是唯一的填报载体）。
+        category_code=category_code,
+        has_template=bool(category_code and category_code in (template_codes or set())),
         college_id=archive.college_id,
         college_name=dept_names.get(archive.college_id),
         department_id=archive.department_id,
@@ -971,6 +1197,8 @@ def _to_read(
         uploader_id=archive.uploader_id,
         uploader_name=labels.get(archive.uploader_id, (None, None))[1],
         uploader_role=_primary_role_code(roles_map.get(archive.uploader_id, [])),
+        # 2026-11-17：分配状态（unassigned = 院系级公共池，列表显示「未分配」）
+        assign_status=str(getattr(archive, "assign_status", "assigned") or "assigned"),
         # 提交人：审核链申请人；没有申请记录的旧数据回退到上传人
         submitter_id=_submitter_id(archive),
         submitter_name=(labels.get(_submitter_id(archive)) or (None, None))[1],
@@ -1009,7 +1237,14 @@ async def _to_reads(session: AsyncSession, archives: list[Archive]) -> list[Arch
     task_kinds = await task_repository.kinds_for_items(
         session, [a.task_item_id for a in archives if a.task_item_id is not None]
     )
-    category_names = await category_repository.get_names(session, [a.category_id for a in archives])
+    # Phase 222：一次查出「栏目名 + 栏目编码」，编码供前端下载该条目的 word 空白表模板
+    category_meta = await category_repository.get_names_and_codes(
+        session, [a.category_id for a in archives]
+    )
+    category_names = {cid: meta[0] for cid, meta in category_meta.items()}
+    category_codes = {cid: meta[1] for cid, meta in category_meta.items()}
+    # 模板是磁盘文件，一批只列一次目录（81 个 code）
+    template_codes = category_template_service.available_codes()
     dept_names = await user_repository.names_for_departments(
         session, [i for a in archives for i in (a.college_id, a.department_id)]
     )
@@ -1028,12 +1263,14 @@ async def _to_reads(session: AsyncSession, archives: list[Archive]) -> list[Arch
         _to_read(
             a,
             category_names=category_names,
+            category_codes=category_codes,
             dept_names=dept_names,
             labels=labels,
             roles_map=roles_map,
             version_counts=version_counts,
             task_kinds=task_kinds,
             conversion_status=conversion_status,
+            template_codes=template_codes,
         )
         for a in archives
     ]
@@ -1665,6 +1902,7 @@ def build_search_filters(
     created_from: dt.datetime | None,
     created_to: dt.datetime | None,
     archive_type: str | None = None,
+    assign_status: str | None = None,
 ) -> dict[str, Any]:
     return {
         "keyword": keyword,
@@ -1678,6 +1916,7 @@ def build_search_filters(
         "uploader_id": uploader_id,
         "file_type": file_type,
         "status": status,
+        "assign_status": assign_status,
         "task_item_id": task_item_id,
         "source": source,
         "archive_type": archive_type,
@@ -1826,9 +2065,11 @@ async def ensure_can_review_archive(
     if not _in_org_range(principal, ctx):
         raise forbidden("档案超出数据范围，不可审核", ErrorCode.DATA_SCOPE_DENIED)
     submitter_id = getattr(archive, "review_submitter_id", None)
-    if principal.user_id == submitter_id or (
+    self_submitted = principal.user_id == submitter_id or (
         submitter_id is None and principal.user_id == archive.uploader_id
-    ):
+    )
+    # Phase 236：教研室主任审自己提交的本室档案是**允许**的（见 `_principal_room_lead_self_review`）。
+    if self_submitted and not _principal_room_lead_self_review(principal, archive):
         raise forbidden("不能审核本人提交的档案", ErrorCode.PERMISSION_DENIED)
     if archive.status != str(ArchiveStatus.SUBMITTED):
         raise bad_request("仅已提交的档案可审核", ErrorCode.INVALID_PARAMETER)
@@ -1888,7 +2129,9 @@ async def _archive_capabilities(
         self_submitted = principal.user_id == submitter_id or (
             submitter_id is None and principal.user_id == archive.uploader_id
         )
-        if not self_submitted and _in_org_range(principal, ctx):
+        # Phase 236：教研室主任可审自己提交的本室档案（豁免判定与提交/审核闸门同源）。
+        self_review_ok = self_submitted and _principal_room_lead_self_review(principal, archive)
+        if (not self_submitted or self_review_ok) and _in_org_range(principal, ctx):
             reviewers = await _archive_reviewers(session, archive)
             can_review = principal.user_id in reviewers
 
@@ -2046,6 +2289,21 @@ async def _archive_capabilities(
         "can_purge": can_purge_deleted(principal, archive, ctx),
         "can_revoke_archive": can_revoke_archive(principal, archive, ctx),
         "revoke_blocked_reason": revoke_blocked_reason(principal, archive, ctx),
+        # 2026-11-17：「已归档 → 草稿」的重新打开（详情抽屉右上角动作）。
+        # 与服务层 `reopen_archive()` 闸门同源（`can_reopen_archive`）。
+        "can_reopen": bool(can_reopen_archive(principal, archive, ctx)),
+        "reopen_blocked_reason": (
+            None
+            if can_reopen_archive(principal, archive, ctx)
+            else reopen_blocked_reason(principal, archive, ctx)
+        ),
+        # 2026-11-17：「认领到本室」—— 教研室主任对院系级未分配档案的动作（纯函数，不查库）。
+        "can_claim": bool(can_claim_archive(principal, archive, ctx)),
+        "claim_blocked_reason": (
+            None
+            if can_claim_archive(principal, archive, ctx)
+            else claim_blocked_reason(principal, archive, ctx)
+        ),
         "can_manage_archive": bool(
             principal.is_super
             or (
@@ -2347,6 +2605,15 @@ async def create_archive(
             task_item_id=payload.task_item_id,
             current_version_id=None,
             status=str(ArchiveStatus.DRAFT),
+            # 2026-11-17：学院管理员建档案且**未选教研室**（归属落在学院节点）→ 院系级
+            # 「未分配」，进公共池等教研室主任认领；其余情况一律视为已分配。
+            # 注意：客户端显式传 `department_id = college_id` 也算院系级（API 该字段必填）。
+            assign_status=(
+                "unassigned"
+                if college_level
+                or int(payload.department_id) == int(payload.college_id)
+                else "assigned"
+            ),
             description=payload.description,
             created_at=now,
             updated_at=now,
@@ -2359,6 +2626,12 @@ async def create_archive(
         # `FORM_AND_ATTACHMENT`（存量语义）；`requested_mode` 已在入口处归一，此处不再重算。
         if requested_mode:
             archive.archive_mode = requested_mode
+        elif category is not None and form_id is None:
+            # 2026-11-19：调用方没指定模式时，**按栏目固有填报类型继承**。
+            # 文件上传类栏目（entry_mode=UPLOAD）建档即「只能传附件」，
+            # 这样新建的档案与回填过的存量档案口径一致，不必让每个人再选一次。
+            # 带了表格的建档说明走的是在线填表通道，以表格为准，不继承。
+            archive.archive_mode = default_archive_mode_for_category(category)
         # 超管手工覆盖了编号 → 留审计痕迹（其余角色传的编号会被忽略并重新生成）
         if manual_override:
             await _audit(
@@ -2440,6 +2713,38 @@ async def create_archive(
                 term=int(term or 0),
                 meta=meta,
             )
+        else:
+            # **Phase 240**：文件上传类档案**建档即铺一条材料**。
+            #
+            # 背景：`+ 新增材料 ▾` 入口在前端已整体下线（用户裁决与行内「上传文件」重复），
+            # 材料清单里唯一的建材料路径随之消失。而 Phase 238 只修了「学年任务发布」那条链
+            # （`annual_task_service`）和存量脚本，**建档链本身**仍是「`form_id` 非空才建材料」——
+            # 于是手工建一个 UPLOAD 栏目档案（`entry_mode=UPLOAD` → `ATTACHMENT_ONLY`、
+            # `form_id=None`）会得到**零材料**的档案：材料清单空态、行内「上传文件」也不出现
+            # （它按行渲染），用户彻底没地方传文件。
+            #
+            # 判据与存量回填脚本（`scripts/backfill_upload_archive_materials.py`）同源：
+            # 栏目 `entry_mode == 'UPLOAD'`。已带文件的建档（`file_record` 非空）不铺 ——
+            # 那种档案的文件已经落成版本，再铺一条空材料只会让用户重复上传。
+            if file_record is None and category is not None:
+                effective_mode = requested_mode or default_archive_mode_for_category(category)
+                # 材料必须有归属人（否则「维护档案」按材料行出，会挂到没人名下）；
+                # `responsible_user_id` 由 schema 保证必填，这里只是防御性跳过而非 500。
+                owner_id = member_user_id or payload.responsible_user_id
+                if str(effective_mode).upper() == "ATTACHMENT_ONLY" and owner_id:
+                    from app.services import archive_entry_service
+
+                    await archive_entry_service.create_material(
+                        session,
+                        principal=principal,
+                        archive=archive,
+                        user_id=int(owner_id),
+                        form_id=None,
+                        title=payload.name,
+                        year=int(payload.year),
+                        term=int(term or 0),
+                        meta={**meta, "source": "create_archive"},
+                    )
 
         await session.flush()
         queued = False
@@ -2624,6 +2929,248 @@ async def update_archive(
     return detail
 
 
+async def reassign_responsible(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive_id: int,
+    responsible_user_id: int,
+    meta: dict[str, Any],
+) -> ArchiveDetail:
+    """Phase 226（2026-11-19 用户口径）：**档案逐项分配** —— 只换负责人，别的一概不动。
+
+    为什么单独开一条路，而不是复用 `update_archive(responsible_user_id=…)`：
+
+    - `update_archive` 对**已归档**档案会写 `review_kind=EDIT`，界面与审核端会把它当
+      「档案修改项目」，一次换人被记成一次内容修改；分配只改归属，不该动审核语义；
+    - 分配要能被**教研室主任日常高频**调用（一学年 81 项逐项分），走元数据编辑还要过
+      编号校验 / 栏目校验 / 学年校验，都是无关开销。
+
+    闸门（与 `can_edit_metadata` 同源，前端能力位由它推导）：
+
+    - 权限：超管 / `archive:update` 且落默认组织范围（教研室=本室、学院=本院）；
+    - 拦截：已作废、已软删、**审核中**（`submitted` / `reviewing`）、院系未分配池；
+    - 新负责人必须属于该档案所在教研室（`_validate_responsible`，同时兜住数据范围）。
+
+    副作用：把该档案的 `OWNER` 成员行改到新负责人（项目档案的协作可见、
+    教师端「我的档案」都读这张表），写一条 `action=assign` 审计，广播一次实时事件。
+    """
+    archive, _changed = await _reassign_one(
+        session,
+        principal=principal,
+        archive_id=archive_id,
+        responsible_user_id=responsible_user_id,
+        meta=meta,
+    )
+    return await _to_detail(session, archive)
+
+
+async def _reassign_one(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive_id: int,
+    responsible_user_id: int,
+    meta: dict[str, Any],
+) -> tuple[Archive, bool]:
+    """逐条分配的内核：返回 `(档案, 是否真的换了人)`。
+
+    Phase 227：从 `reassign_responsible` 里抽出来，给批量分配复用 ——
+    批量**不再另写一套**闸门，否则「单条拒绝、批量放过」这种不一致迟早出现。
+    返回 `changed=False` 表示本来就是这个人（幂等，不写审计、不发事件）。
+    """
+    archive = await _get_archive(session, archive_id)
+    ctx = await _context_for(session, principal, archive)
+    # 未分配池先判：池里的档案对教研室主任**只读可见**（要先认领到本室才有归属），
+    # 这里如果先撞 `_can_edit_metadata` 的 403，用户只会看到「无权分配」，
+    # 不知道下一步该干嘛。所以给出可执行的提示，权限闸随后照常兜底。
+    if str(getattr(archive, "assign_status", "assigned")) == "unassigned":
+        raise bad_request(
+            "该档案还在院系未分配池，请先认领到本教研室再分配", ErrorCode.INVALID_PARAMETER
+        )
+    if not _can_edit_metadata(principal, ctx):
+        raise forbidden("无权分配该档案", ErrorCode.DATA_SCOPE_DENIED)
+    if archive.deleted_at is not None:
+        raise bad_request("档案已删除，不能分配", ErrorCode.INVALID_PARAMETER)
+    status = str(getattr(archive.status, "value", archive.status))
+    if status == str(ArchiveStatus.VOID):
+        raise bad_request("档案已作废，不能分配", ErrorCode.INVALID_PARAMETER)
+    if status in (str(ArchiveStatus.SUBMITTED), "reviewing"):
+        raise bad_request("档案正在审核中，不能改负责人", ErrorCode.INVALID_PARAMETER)
+
+    previous_id = int(archive.responsible_user_id or 0)
+    if previous_id == int(responsible_user_id):
+        return archive, False
+
+    await _validate_responsible(
+        session, principal, user_id=responsible_user_id, department_id=archive.department_id
+    )
+    archive.responsible_user_id = int(responsible_user_id)
+    archive.updated_at = dt.datetime.now(tz=dt.UTC)
+
+    # OWNER 成员行跟随（`uq_archive_member` 是 (archive_id, user_id) 唯一）。
+    # 注意**不能简单「删旧行 + 插新行」**：`archive_member_attachment.member_id` 是
+    # ON DELETE CASCADE，删成员行会把旧负责人已上传的成员附件一并抹掉。
+    # 所以优先「就地改名」把旧行交给新负责人（保留 member id / 附件 / 进度），
+    # 只有新负责人本来就已经是协作人（行已存在）时，才把旧行的附件搬过去再删旧行。
+    new_row = (
+        await session.execute(
+            select(ArchiveMember).where(
+                ArchiveMember.archive_id == archive.id,
+                ArchiveMember.user_id == int(responsible_user_id),
+            )
+        )
+    ).scalar_one_or_none()
+    old_row = None
+    if previous_id:
+        old_row = (
+            await session.execute(
+                select(ArchiveMember).where(
+                    ArchiveMember.archive_id == archive.id,
+                    ArchiveMember.user_id == previous_id,
+                )
+            )
+        ).scalar_one_or_none()
+
+    if new_row is None:
+        if old_row is not None:
+            old_row.user_id = int(responsible_user_id)
+            old_row.role = "OWNER"
+        else:
+            session.add(
+                ArchiveMember(
+                    archive_id=int(archive.id),
+                    user_id=int(responsible_user_id),
+                    role="OWNER",
+                    status="pending",
+                    assigned_scope=[],
+                    joined_at=dt.datetime.now(tz=dt.UTC),
+                )
+            )
+    else:
+        new_row.role = "OWNER"
+        if old_row is not None:
+            # 旧负责人的成员附件搬给新负责人（同一份档案的同一批材料，不丢文件）
+            await session.execute(
+                update(ArchiveMemberAttachment)
+                .where(ArchiveMemberAttachment.member_id == old_row.id)
+                .values(member_id=new_row.id)
+            )
+            await session.execute(delete(ArchiveMember).where(ArchiveMember.id == old_row.id))
+    # 在线表格实例也要跟着换人：`archive_form_instance.member_user_id` 是
+    # `_assert_instance_visible(for_write=True)` 的写权限判据，不改它的话
+    # 新负责人打开表格会被判「只能修改分配给本人的在线表格」→ 点了提示「当前状态不可编辑」。
+    if previous_id:
+        await session.execute(
+            update(ArchiveFormInstance)
+            .where(
+                ArchiveFormInstance.archive_id == archive.id,
+                ArchiveFormInstance.member_user_id == previous_id,
+            )
+            .values(member_user_id=int(responsible_user_id))
+        )
+        # 材料（`maintenance_item` = 一份材料）的归属同样要跟着走：
+        # `can_edit_maintenance_material()` 用 `item.user_id == 本人` 判「是不是我的材料」，
+        # 不换这一列，新负责人看到的是「只读」——这就是分配完老师仍填不了表格的原因。
+        await session.execute(
+            update(MaintenanceItem)
+            .where(
+                MaintenanceItem.archive_id == archive.id,
+                MaintenanceItem.user_id == previous_id,
+            )
+            .values(user_id=int(responsible_user_id))
+        )
+    await session.flush()
+    await _audit(
+        session,
+        principal,
+        OperationType.UPDATE,
+        target_id=archive.id,
+        target_name=f"{archive.archive_no} {archive.name}",
+        detail={"action": "assign", "from": previous_id, "to": int(responsible_user_id)},
+        meta=meta,
+    )
+    await _emit_archives(session, archive, action="updated")
+    return archive, True
+
+
+async def batch_reassign_responsible(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive_ids: list[int],
+    responsible_user_id: int,
+    meta: dict[str, Any],
+) -> dict[str, Any]:
+    """Phase 227（2026-11-19 用户口径）：**勾选多条 → 一次性分给同一位老师**。
+
+    为什么要有这条：一学年 81 项，按「分给同一个人」的情况很常见（新入职老师
+    整套接手某一类材料），逐条点 81 次弹窗 81 次是纯损耗。
+
+    语义刻意做成**逐条尽力而为**，不是「要么全成要么全败」：
+
+    - 每条开一个 `SAVEPOINT`（`session.begin_nested()`）—— 中间某条撞上闸门
+      （审核中 / 已作废 / 未认领 / 不是本室的人）时只回滚这一条，前面已改的
+      不会跟着丢；请求结束时外层统一提交。
+    - 失败**不抛异常**，而是回一份 `failed` 清单（id + 名称 + 原因），
+      让界面能告诉用户「这 78 条分好了，这 3 条在审核中没分」。
+    - 本来就是这个人 → 进 `skipped`，不算失败（幂等，重复勾选不会报错）。
+    """
+    ids: list[int] = list(dict.fromkeys(int(item) for item in archive_ids))
+    assigned: list[int] = []
+    skipped: list[int] = []
+    failed: list[dict[str, Any]] = []
+
+    for archive_id in ids:
+        try:
+            # 先查一次名字：失败时也能说清是哪一份（查不到就留空，不阻断流程）
+            name = await _archive_name_or_none(session, archive_id)
+            async with session.begin_nested():
+                _archive, changed = await _reassign_one(
+                    session,
+                    principal=principal,
+                    archive_id=archive_id,
+                    responsible_user_id=responsible_user_id,
+                    meta=meta,
+                )
+        except BusinessError as exc:
+            failed.append(
+                {
+                    "archive_id": archive_id,
+                    "name": name,
+                    "reason": exc.message,
+                    "code": exc.code,
+                }
+            )
+        except Exception as exc:  # noqa: BLE001 - 单条失败不该拖垮整批
+            logger.warning("批量分配失败 archive_id=%s: %s", archive_id, exc)
+            failed.append(
+                {
+                    "archive_id": archive_id,
+                    "name": name,
+                    "reason": "内部错误，请联系管理员",
+                    "code": ErrorCode.INTERNAL_ERROR,
+                }
+            )
+        else:
+            (assigned if changed else skipped).append(archive_id)
+
+    return {
+        "total": len(ids),
+        "assigned": assigned,
+        "skipped": skipped,
+        "failed": failed,
+    }
+
+
+async def _archive_name_or_none(session: AsyncSession, archive_id: int) -> str | None:
+    """取档案名（给批量分配的失败清单用）。不存在就返回 None，不抛异常。"""
+    row = (
+        await session.execute(select(Archive.name).where(Archive.id == int(archive_id)))
+    ).scalar_one_or_none()
+    return str(row) if row is not None else None
+
+
 # --------------------------------------------------------------------------- #
 # 审核闭环（Phase 23 阶段三）：提交 → 通过 / 退回
 #
@@ -2643,6 +3190,60 @@ async def _submitter_roles(session: AsyncSession, user_id: int) -> list[str]:
         .where(UserRole.user_id == user_id)
     )
     return [str(row[0]) for row in (await session.execute(stmt)).all()]
+
+
+def _principal_room_lead_self_review(principal: Principal, archive: Archive) -> bool:
+    """Phase 236：**请求主体**版本的「教研室主任审自己本室档案」判定（**零查库**）。
+
+    `Principal` 本来就带 `roles` 与 `department_id`，能力位 / 审核闸门这些热路径
+    直接用它判定，不再多查一次库（详情接口每次都会算能力位）。
+    库里只有 id 的场景（提交人解析）走下面那个异步版本，两者口径必须一致。
+    """
+    if "DEPARTMENT_ADMIN" not in principal.roles:
+        return False
+    if principal.department_id is None or archive.department_id is None:
+        return False
+    return int(principal.department_id) == int(archive.department_id)
+
+
+async def _room_lead_self_review(
+    session: AsyncSession,
+    *,
+    archive: Archive,
+    user_id: int | None,
+    roles: list[str] | None = None,
+) -> bool:
+    """Phase 236（2026-11-20 用户裁决）：**教研室主任审自己提交的本室档案**（按 id 查库版）。
+
+    用户原话（贴的是 `T02 学院、教研室历届负责人`，负责人=提交人=教研室主任，卡在审核中）：
+
+    > 教研室主任自己提交的档案，改为自己审核？
+
+    为什么原来会卡住：`resolve_reviewers` 按「提交人层级的上一级」派审核——
+    教研室主任（level 2）交上去的一律落到**学院级审核授权**；而他又恰好是本室审核人，
+    却被「不能审自己」的硬规则挡掉。结果：自己填的档要等学院审，学院那边看不到本室细节。
+
+    ⚠️ 口径只有两条：`DEPARTMENT_ADMIN` + 「本人所属教研室 == 档案所属教研室」
+    （院系级档案 `department_id == college_id`，教研室主任既不是它的负责人也不该自审，自然落空）。
+    只影响教研室主任：教师自审照旧禁止（教师交的档案由本室主任审），学院 / 超管本就地免审直通。
+
+    本函数给**只有 id** 的场景用（提交人 → 审核人解析，`_resolve_reviewers_for_submitter`）；
+    手上有 `Principal` 的地方用 `_principal_room_lead_self_review()`（同一口径、零查库）。
+    """
+    from sqlalchemy import select as _select
+
+    from app.models.user import User
+
+    if not user_id:
+        return False
+    if roles is None:
+        roles = await _submitter_roles(session, int(user_id))
+    if "DEPARTMENT_ADMIN" not in roles:
+        return False
+    dept_id = await session.scalar(_select(User.department_id).where(User.id == int(user_id)))
+    if dept_id is None or archive.department_id is None:
+        return False
+    return int(dept_id) == int(archive.department_id)
 
 
 
@@ -2676,6 +3277,14 @@ async def _resolve_reviewers_for_submitter(
     from app.services import review_grant_service
 
     roles = await _submitter_roles(session, submitter_id)
+    # Phase 236：教研室主任提交的**本教研室**档案 → 审核人就是他自己
+    # （不再上交学院；否则他既被「不能审自己」挡住，又没人比他更清楚本室材料）。
+    # 角色已查过，直接传进去，别为了这条豁免再查一遍。
+    if await _room_lead_self_review(
+        session, archive=archive, user_id=submitter_id, roles=roles
+    ):
+        return [submitter_id]
+
     return await review_grant_service.resolve_reviewers(
         session,
         roles=roles,
@@ -2740,20 +3349,24 @@ async def list_reviewable_archives(
 
     2026-10-01：审核权与职务/权限码/数据范围无关——只要被超管指定为某学院/某教研室的
     审核人，就能看到并审核该范围的档案（自审仍禁止）。
+
+    **Phase 236 例外**：教研室主任自己提交的本室档案，审核人就是他自己
+    （`_room_lead_self_review`）—— 这类档案**要出现在本列表**里，否则他永远审不到自己的档。
+    其余「自己提交的档」照旧从列表剔除。
     """
     from app.services import review_grant_service
 
     grants = await review_grant_service.active_grants_for_user(
         session, user_id=principal.user_id
     )
-    if not grants:
-        return []
     college_ids = {
         int(g.org_id) for g in grants if str(g.scope_level or "") == "COLLEGE_ADMIN"
     }
     room_ids = {
         int(g.org_id) for g in grants if str(g.scope_level or "") == "ROOM_TEACHER"
     }
+    if not grants and not principal.has_permission("archive:review"):
+        return []
     candidates = await archive_repository.list_all(
         session,
         status=str(ArchiveStatus.SUBMITTED),
@@ -2764,13 +3377,19 @@ async def list_reviewable_archives(
     result: list[Archive] = []
     reviewer_cache: dict[tuple[int, int, int], set[int]] = {}
     for archive in candidates:
-        # 只保留落在本人审核授权组织内的档案（学院层级=整院；教研室层级=本教研室）
-        if int(archive.college_id) not in college_ids and int(archive.department_id) not in room_ids:
-            continue
         review_submitter_id = getattr(archive, "review_submitter_id", None)
-        if principal.user_id == review_submitter_id or (
+        self_submitted = principal.user_id == review_submitter_id or (
             review_submitter_id is None and principal.user_id == archive.uploader_id
+        )
+        # Phase 236：教研室主任自审的那一类，跳过下面的授权范围与「禁自审」两道闸。
+        self_review_ok = self_submitted and _principal_room_lead_self_review(principal, archive)
+        # 只保留落在本人审核授权组织内的档案（学院层级=整院；教研室层级=本教研室）
+        if not self_review_ok and (
+            int(archive.college_id) not in college_ids
+            and int(archive.department_id) not in room_ids
         ):
+            continue
+        if self_submitted and not self_review_ok:
             continue
         cache_key = (
             review_submitter_id or archive.uploader_id,
@@ -2779,7 +3398,7 @@ async def list_reviewable_archives(
         )
         if cache_key not in reviewer_cache:
             reviewer_cache[cache_key] = set(await _archive_reviewers(session, archive))
-        if principal.user_id in reviewer_cache[cache_key]:
+        if self_review_ok or principal.user_id in reviewer_cache[cache_key]:
             result.append(archive)
     result.sort(
         key=lambda a: a.updated_at or a.created_at or dt.datetime.min.replace(tzinfo=dt.UTC),
@@ -3773,9 +4392,12 @@ async def review_archive(
     archive = await _get_archive(session, archive_id)
     _reject_maintenance_review(archive)
     submitter_id = getattr(archive, "review_submitter_id", None)
-    if principal.user_id == submitter_id or (
+    self_submitted = principal.user_id == submitter_id or (
         submitter_id is None and principal.user_id == archive.uploader_id
-    ):
+    )
+    # Phase 236：教研室主任审自己提交的本室档案是**允许**的（与 `ensure_can_review_archive`
+    # 同一个判定函数，禁止两处各判一套）。
+    if self_submitted and not _principal_room_lead_self_review(principal, archive):
         raise forbidden("不能审核本人提交的档案", ErrorCode.PERMISSION_DENIED)
     if archive.status != str(ArchiveStatus.SUBMITTED):
         raise bad_request(

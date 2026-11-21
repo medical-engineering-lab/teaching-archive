@@ -18,7 +18,7 @@ import {
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
 }
 
@@ -71,7 +71,8 @@ describe('Phase 151 §三：统一状态文案（待维护 / 草稿 / 已提交 
       const tpl = renderArea(raw)
       expect(tpl).not.toContain('维护中')
       expect(tpl).not.toContain('已确认')
-      expect(tpl).not.toContain('active')
+      // 精确到「值」：`is-active` 是 Phase 239 新增的选中态 class，不算旧状态文案
+      expect(tpl).not.toMatch(/['"]active['"]/)
     }
   })
 })
@@ -120,22 +121,26 @@ describe('Phase 151 §一/§二：宽表 → 学年分组卡片', () => {
     expect(CONFIG).not.toContain('statusFilter')
   })
 
-  it('我维护页：一行筛选（学年 / 类型 / 状态）只过滤已加载列表', () => {
+  it('维护档案页：学年下拉 + 状态统计卡，都只过滤已加载列表', () => {
     const tpl = renderArea(PANEL)
     expect(tpl).toContain('placeholder="全部学年"')
-    // Phase 178：类型那一格从下拉（空值显示「请选择」）换成**显式三段筛选**；
-    // 学年 / 状态仍是下拉，三者都只过滤已加载列表。
-    expect(tpl).toContain('<ArchiveTypeFilter v-model="typeFilter" :counts="typeCounts" />')
+    // Phase 239（2026-11-20 用户裁决）：类型三段筛选（全部 / 维护档案 / 项目档案）
+    // 与状态下拉**都撤掉**，换成四张可点击的状态卡（应报 / 待填报 / 审核中 / 已归档）。
+    expect(tpl).not.toContain('ArchiveTypeFilter')
     expect(tpl).not.toContain('TYPE_FILTERS')
-    expect(tpl).toContain('v-for="s in STATE_FILTERS"')
-    // 前端过滤：请求里不再带 status / term
+    expect(tpl).not.toContain('STATE_FILTERS')
+    expect(tpl).toContain('stat-bar')
+    expect(tpl).toContain('v-for="card in statCards"')
+    expect(tpl).toContain('@click="selectStat(card.key)"')
+    // 「配置我的维护档案」入口同批下线（档案由院系发布学年任务铺开）
+    expect(tpl).not.toContain('配置我的维护档案')
+    // 前端过滤：请求里不再带 status / term；
     // Phase 153 C2：改为按 total 拉全（`fetchAllPages`），不再固定 page_size=100
-    expect(PANEL).toContain('listSelfAssignments({ page, page_size: pageSize })')
     expect(PANEL).toContain('fetchAllPages')
     expect(PANEL).not.toContain('status: statusFilter.value')
     expect(PANEL).not.toContain('term: termFilter.value')
-    // 已归档档案不出现（后端已下发过滤，这里是兜底）
-    expect(PANEL).toContain("row.status === 'archived'")
+    // Phase 239 推翻 Phase 150 在本页的口径：归档行**必须下发**，否则「已归档」卡恒为 0
+    expect(PANEL).toContain('include_archived: true')
   })
 
   it('我维护页：默认展开当前学年；卡片给撤销 / 终态删除记录，点卡片进详情', () => {

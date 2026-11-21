@@ -571,62 +571,64 @@ def test_submit_block_reason_paths(monkeypatch) -> None:
 def test_form_routes_registered() -> None:
     from app.api.v1.endpoints import forms
 
-    paths = [r.path for r in forms.router.routes]
-    # 阶段六 6.1：新增主题 GET/PUT /archive-forms/{form_id}/topics
-    # Phase 92 §H：删除 `/archive-forms/instances/{instance_id}/add-form`（不再支持「新增表格」多副本）
-    # Phase 154 §2.3：**全部附件端点下线** —— `/archive-forms/instances/{id}/attachments`（POST/GET）、
-    #   `/archive-forms/task-items/{id}/attachments`、`/archive-forms/attachments/{id}[/download|/preview-pdf]`
-    #   全部移除；文件材料的正文改走 `/archive-entries/{id}/material-file`。
-    assert paths == [
-        "/archive-forms",
-        "/archive-forms/{form_id}/topics",
-        "/archive-forms/{form_id}/topics",
-        "/archive-forms/task-items/{task_item_id}/instance",
+    # 按 (方法, 路径) 严格比对（集合语义不关心注册顺序，但顺序另有专门断言）。
+    routes = [(tuple(sorted(r.methods)), r.path) for r in forms.router.routes]
+    assert routes == [
+        (("GET",), "/archive-forms"),
+        # 阶段六 6.1：主题 GET/PUT
+        (("GET",), "/archive-forms/{form_id}/topics"),
+        (("PUT",), "/archive-forms/{form_id}/topics"),
+        (("POST",), "/archive-forms"),
+        (("PUT",), "/archive-forms/{form_id}"),
+        (("DELETE",), "/archive-forms/{form_id}"),
+        # Phase 92 §H：删除 `/archive-forms/instances/{instance_id}/add-form`
+        (("GET",), "/archive-forms/task-items/{task_item_id}/instance"),
         # 2026-10-01：审核端只读查看全部实例（选表多表 / copies 多份）
-        "/archive-forms/task-items/{task_item_id}/instances",
-        "/archive-forms/task-items/{task_item_id}/instance-for-form",
+        (("GET",), "/archive-forms/task-items/{task_item_id}/instances"),
+        (("POST",), "/archive-forms/task-items/{task_item_id}/instance-for-form"),
         # 2026-10-05：删除空白表（DELETE）
-        "/archive-forms/instances/{instance_id}",
+        (("DELETE",), "/archive-forms/instances/{instance_id}"),
         # 2026-10-05：本人同档案全部表实例（只读查看，Phase 92 §H 起不再用于「新增表格」）
-        "/archive-forms/instances/{instance_id}/siblings",
-        "/archive-forms/instances/{instance_id}",
-        "/archive-forms/instances/{instance_id}/draft",
-        "/archive-forms/pdfs/{pdf_id}/download",
-        "/archive-forms/instances/{instance_id}/pdf",
-        "/archive-forms/instances/{instance_id}/pdf",
-        # Phase 129（DR-008）：归档件改「按当前内容即时渲染」→ 新增按实例的预览 / 下载两条
-        # （老 POST/GET `/pdf` 保留可回退；路径不撞名，故不落在同一路径上）
-        "/archive-forms/instances/{instance_id}/pdf/render",
-        "/archive-forms/instances/{instance_id}/pdf/download",
-        # Phase 134：历史版本预览 —— 按 `archive_revision.content_json`（该版本快照）即时渲染（inline）
-        "/archive-forms/revisions/{revision_id}/pdf/render",
-        "/archive-forms/{form_id}/empty-pdf",
-        "/archive-forms/{form_id}",
+        (("GET",), "/archive-forms/instances/{instance_id}/siblings"),
+        (("GET",), "/archive-forms/instances/{instance_id}"),
+        (("PUT",), "/archive-forms/instances/{instance_id}/draft"),
+        (("GET",), "/archive-forms/pdfs/{pdf_id}/download"),
+        (("POST",), "/archive-forms/instances/{instance_id}/pdf"),
+        (("GET",), "/archive-forms/instances/{instance_id}/pdf"),
+        # Phase 129（DR-008）：归档件改「按当前内容即时渲染」→ 预览 / 下载两条
+        (("GET",), "/archive-forms/instances/{instance_id}/pdf/render"),
+        (("GET",), "/archive-forms/instances/{instance_id}/pdf/download"),
+        # Phase 134：历史版本预览（按 revision 快照即时渲染）
+        (("GET",), "/archive-forms/revisions/{revision_id}/pdf/render"),
+        (("GET",), "/archive-forms/{form_id}/empty-pdf"),
+        (("GET",), "/archive-forms/{form_id}"),
+        # Phase 241：表格「附件列」佐证 PDF（上传 / 删除 / 读取）
+        (("POST",), "/archive-forms/instances/{instance_id}/field-attachments"),
+        (("DELETE",), "/archive-forms/field-attachments/{attachment_id}"),
+        (("GET",), "/archive-forms/field-attachments/{attachment_id}/file"),
     ]
-    methods = [sorted(r.methods) for r in forms.router.routes]
-    assert methods[1] == ["GET"]  # 主题列表
-    assert methods[2] == ["PUT"]  # 主题替换
-    assert methods[3] == ["GET"]  # 打开任务项实例（栏目路径）
-    assert methods[4] == ["GET"]  # 2026-10-01：只读查看任务项全部实例
-    assert methods[5] == ["POST"]  # 按表打开实例（6.6）
-    assert methods[6] == ["DELETE"]  # 2026-10-05：删除空白表
-    assert methods[7] == ["GET"]  # 2026-10-05：本人同档案全部表实例
-    assert methods[8] == ["GET"]  # 读取填报表实例
-    assert methods[10] == ["GET"]  # PDF 下载
-    assert methods[11] == ["POST"]  # PDF 生成
-    assert methods[12] == ["GET"]  # PDF 成果列表
-    assert methods[13] == ["GET"]  # Phase 129：按当前内容渲染（inline）
-    assert methods[14] == ["GET"]  # Phase 129：按当前内容渲染（attachment）
-    assert methods[15] == ["GET"]  # Phase 134：历史版本渲染（inline）
 
-    # Phase 154：附件挂载在**接口层**彻底消失（不是禁用、不是 403）
-    assert not any("attachments" in path for path in paths), paths
-    assert not any("attachment_id" in path for path in paths), paths
+    paths = [r.path for r in forms.router.routes]
+    # Phase 154：**旧「任务附件」挂载**在接口层彻底消失（不是禁用、不是 403）。
+    # Phase 241 只放开「表格字段的佐证」这一条通道（`field-attachments`），
+    # 它不挂材料、不批量、没有 `preview-pdf`，不是旧通道的复活。
+    legacy_attachment_paths = [
+        path for path in paths if "attachments" in path and "field-attachments" not in path
+    ]
+    assert legacy_attachment_paths == [], legacy_attachment_paths
+    assert not any(
+        "attachment_id" in path for path in paths if "field-attachments" not in path
+    ), paths
 
-    # 静态前缀路由必须在 catch-all `/archive-forms/{form_id}` 之前注册
-    assert paths.index("/archive-forms/instances/{instance_id}/pdf") < paths.index(
-        "/archive-forms/{form_id}"
+    # 静态前缀路由必须在 **GET** catch-all `/archive-forms/{form_id}` 之前注册。
+    # （`PUT/DELETE /archive-forms/{form_id}` 注册得更早，路径同名不同方法，
+    #   不能用 `paths.index` 取第一个同名项。）
+    get_catch_all = next(
+        index
+        for index, route in enumerate(forms.router.routes)
+        if route.path == "/archive-forms/{form_id}" and "GET" in route.methods
     )
+    assert paths.index("/archive-forms/instances/{instance_id}/pdf") < get_catch_all
 
 
 # --------------------------------------------------------------------------- #

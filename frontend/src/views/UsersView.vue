@@ -42,6 +42,8 @@ const authStore = useAuthStore()
 // Phase 23 阶段五：「组织与权限」左侧组织树传入的筛选（可选；裸用本页时为空）
 // Phase 33（追加整改）：组织信息统一搜索框会把「人员姓名 / 用户名 / 工号」关键词透传进来。
 // Phase 179：`showSearch=false` —— 教研管理员的人员页由页面决定筛选条件，不再给第二个搜索框。
+// 2026-11-18（用户裁决）：搜索功能仅超管可见 —— 缺省 false（fail-closed，与 OrganizationView
+// 同口径，忘传也不漏搜索），由 OrgPermissionView 的 `isSuperAdmin` 统一下发。
 const props = withDefaults(
   defineProps<{
     collegeId?: number | null
@@ -49,7 +51,7 @@ const props = withDefaults(
     searchKeyword?: string
     showSearch?: boolean
   }>(),
-  { collegeId: null, departmentId: null, searchKeyword: '', showSearch: true },
+  { collegeId: null, departmentId: null, searchKeyword: '', showSearch: false },
 )
 
 const rows = ref<UserRow[]>([])
@@ -74,9 +76,14 @@ watch(
 
 const canUpdate = computed(() => authStore.hasPermission('user:update'))
 const canViewRoles = computed(() => authStore.hasPermission('role:view'))
-const canAssignRole = computed(
-  () => authStore.hasPermission('user:assign_role') && canViewRoles.value,
-)
+/**
+ * 2026-11-18：拆开「分配角色」与「配置角色权限」——
+ * `role:view` 被撤出学院管理员后，`canViewRoles` 对他们恒 false，
+ * 若继续与 `user:assign_role` 做 AND，学院管理员就再也分配不了角色了。
+ * 分配角色只需要看角色列表（后端 `list_roles` 对 `user:assign_role` 也放行），
+ * 不需要看角色权限矩阵（那是「角色权限」页签的事）。
+ */
+const canAssignRole = computed(() => authStore.hasPermission('user:assign_role'))
 const isDepartmentScope = computed(() => authStore.dataScope === 'DEPARTMENT')
 const currentCollegeName = computed(
   () => colleges.value.find((item) => item.id === authStore.profile.collegeId)?.name ?? '当前学院',
@@ -110,7 +117,7 @@ const showOrgColumn = computed(
   () => authStore.roles.includes('SUPER_ADMIN') || authStore.roles.includes('COLLEGE_ADMIN'),
 )
 
-/** 组织路径文案：`计算机学院 / 软件教研室` → `计算机学院 / —` → 只显示教研室（异常兜底）→ `—`。 */
+/** 组织路径文案：`计算机学院 / 计算机应用教研室` → `计算机学院 / —` → 只显示教研室（异常兜底）→ `—`。 */
 function orgPath(row: UserRow): string {
   const college = (row.college_name ?? '').trim()
   const dept = (row.department_name ?? '').trim()
@@ -123,7 +130,7 @@ function orgPath(row: UserRow): string {
 /**
  * Phase 186：列表与导出**共用同一个查询体**。
  *
- * 以前导出只传 `keyword`，于是「组织树里选中软件教研室 → 列表是筛选后的、导出是全学院」。
+ * 以前导出只传 `keyword`，于是「组织树里选中计算机应用教研室 → 列表是筛选后的、导出是全学院」。
  * 只要这两处各写一份参数，迟早还会漂移；收成一个函数后，新增筛选条件自动两边同步。
  */
 function currentQuery(): {
@@ -164,7 +171,9 @@ onMounted(async () => {
     ])
     colleges.value = collegeList
     passwordMinLength.value = policy.password_min_length
-    if (canViewRoles.value) {
+    // 2026-11-18：`role:view` 被撤出学院管理员后，分配角色仍需角色列表
+    // （后端 `list_roles` 对 `user:assign_role` 也放行），故两个权限任一即可拉取。
+    if (canViewRoles.value || canAssignRole.value) {
       roles.value = await listRoles()
     }
     // 预置学院的组织（学院管理员 / 教研室管理员）要先把教研室候选拉好，
@@ -621,7 +630,7 @@ async function runImport(dryRun: boolean): Promise<void> {
  * 三点与旧实现不同：
  * 1. 带**列表同款筛选**（`currentQuery()`），不再只传关键字；
  * 2. 有 loading —— 全校几千行时请求不是瞬间返回，不锁按钮会被连点出好几份文件；
- * 3. 文件名用后端 `Content-Disposition` 给的规范名（`人员清单_软件教研室_20261023.xlsx`），
+ * 3. 文件名用后端 `Content-Disposition` 给的规范名（`人员清单_计算机应用教研室_20261023.xlsx`），
  *    失败时给可读的中文提示，而不是让异常冒到控制台。
  */
 async function onExport(): Promise<void> {

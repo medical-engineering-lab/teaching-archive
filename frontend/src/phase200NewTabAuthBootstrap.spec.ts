@@ -42,7 +42,7 @@ import { useAuthStore } from '@/stores/auth'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 const ME_RESULT = {

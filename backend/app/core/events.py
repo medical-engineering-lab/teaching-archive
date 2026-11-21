@@ -205,11 +205,23 @@ async def create_ticket(user_id: int, *, password_version: int = 0) -> str:
 
 async def consume_ticket(ticket: str) -> tuple[int, int] | None:
     """核销票据，返回 (user_id, password_version)；无效/过期返回 None。"""
+    from redis.exceptions import ResponseError
+
     from app.core.redis import get_redis
 
     if not ticket:
         return None
-    raw = await get_redis().getdel(f"{TICKET_PREFIX}{ticket}")
+    client = get_redis()
+    key = f"{TICKET_PREFIX}{ticket}"
+    try:
+        raw = await client.getdel(key)
+    except ResponseError:
+        # GETDEL 是 Redis 6.2+ 的命令；Ubuntu 20.04 默认仓库仍是 5.0.x，
+        # 直接报 unknown command。用 pipeline 做等价的「读后即删」，行为一致且向后兼容。
+        pipe = client.pipeline()
+        pipe.get(key)
+        pipe.delete(key)
+        raw = (await pipe.execute())[0]
     if not raw:
         return None
     try:

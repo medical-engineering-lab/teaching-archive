@@ -162,6 +162,48 @@ describe('Phase 159 版式：紧凑 + 骨架 + 一次就绪', () => {
     expect(template).not.toContain('<span>最近待审核记录</span>')
   })
 
+  /**
+   * 2026-11-18 用户裁决「普通教师端不显示最近动态」。
+   *
+   * 判据必须是 `isTeacher`（roles 含 TEACHER），**不能**用 `isMine`
+   * （`maintenance:self:view`）—— 那个权限学院管理员（Phase 27）与教研室管理员（Phase 53）
+   * 也有，用它会连主任和学院端一起藏掉。
+   */
+  it('③′ 教师端整块隐藏最近动态，且判据不是 `isMine`', () => {
+    expect(template).toMatch(/<section v-if="!isTeacher" class="pane pane-wide">[\s\S]{0,220}RecentActivityCard/)
+    expect(template).not.toMatch(/<section v-if="!isMine" class="pane pane-wide">/)
+  })
+
+  it('③″ 教师身份下挂载后，页面上找不到最近动态（有数据也不显示）', async () => {
+    state.roles = ['TEACHER']
+    state.uploads = [
+      {
+        archive_id: 1,
+        name: '台账-T81 发表科技论文、译文',
+        archive_no: 'M-1',
+        category_name: '师资',
+        created_at: '2026-11-18T09:00:00',
+      },
+    ]
+
+    const wrapper = factory()
+    await flushPromises()
+
+    expect(wrapper.findAll('.tab-chip')).toHaveLength(0)
+    expect(wrapper.find('.activity-row').exists()).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('③‴ 教研室主任端仍然渲染（只藏教师，不藏管理端）', async () => {
+    state.roles = ['DEPARTMENT_ADMIN']
+
+    const wrapper = factory()
+    await flushPromises()
+
+    expect(wrapper.findAll('.tab-chip').length).toBeGreaterThan(0)
+    wrapper.unmount()
+  })
+
   it('④ 空态是一行灰字，没有 el-empty 大插画', () => {
     expect(template).not.toContain('el-empty')
     const queue = readFileSync('src/components/dashboard/ActionQueue.vue', 'utf8')
@@ -221,6 +263,8 @@ describe('未读通知（Phase 143 口径「只留未读」，Phase 159 改展�
 
 describe('列表最多 5 条（Phase 143 口径，Phase 159 继续守）', () => {
   it('⑦ 8 条归档记录 → 最近动态里只渲染 5 条', async () => {
+    // 2026-11-18：教师端整块隐藏「最近动态」，这条改用教研室主任视角继续守「最多 5 条」
+    state.roles = ['DEPARTMENT_ADMIN']
     state.uploads = Array.from({ length: 8 }, (_, i) => ({
       archive_id: i + 1,
       name: `档案 ${i + 1}`,
@@ -232,7 +276,7 @@ describe('列表最多 5 条（Phase 143 口径，Phase 159 继续守）', () =>
     const wrapper = factory()
     await flushPromises()
 
-    // 教师默认 Tab 是「最近提交」（空），切到「最近归档」才看得到这 5 条
+    // 默认 Tab 是「最近提交」（空），切到「最近归档」才看得到这 5 条
     const chips = wrapper.findAll('.tab-chip')
     const archiveChip = chips.find((c) => c.text() === '最近归档')
     expect(archiveChip).toBeTruthy()

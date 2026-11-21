@@ -24,6 +24,9 @@ from app.services import role_service
 router = APIRouter(tags=["roles"], dependencies=[Depends(enforce_write_security)])
 
 _view_checker = require_permissions("role:view")
+# 2026-11-18：`role:view` 撤出学院管理员后，「分配角色」（user:assign_role）仍需读角色列表，
+# 但不需要看角色权限矩阵 —— 所以 `/roles` 放行 `role:view` **或** `user:assign_role` 任一。
+_list_checker = require_permissions("role:view", "user:assign_role", require_all=False)
 _create_checker = require_permissions("role:create")
 _update_checker = require_permissions("role:update")
 _delete_checker = require_permissions("role:delete")
@@ -35,7 +38,7 @@ async def list_roles(
     keyword: str | None = Query(None, max_length=100),
     status: int | None = Query(None, ge=0, le=1),
     session=Depends(get_session),
-    principal: Principal = Depends(_view_checker),
+    principal: Principal = Depends(_list_checker),
 ) -> dict:
     items = await role_service.list_roles(session, keyword=keyword, status=status)
     return success([item.model_dump() for item in items])

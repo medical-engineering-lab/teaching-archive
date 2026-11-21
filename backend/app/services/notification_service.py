@@ -33,6 +33,7 @@ from app.models.notification import Notification
 from app.models.task import ArchiveAnnualTask, ArchiveAnnualTaskItem
 from app.models.user import User as SysUser
 from app.repositories import (
+    archive_repository,
     audit_repository,
     notification_repository,
     system_config_repository,
@@ -676,6 +677,82 @@ async def mark_all_read(session: AsyncSession, *, user_id: int) -> int:
 # --------------------------------------------------------------------------- #
 # 手动催办（管理员）
 # --------------------------------------------------------------------------- #
+async def remind_archives(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive_ids: list[int],
+    note: str | None = None,
+) -> dict[str, Any]:
+    """催办**当期档案**：按负责人合并成一条通知（81 项不等于 81 条消息）。
+
+    与 `manual_remind`（按任务项）的分工：
+
+    - 任务项催办要求 item 挂在 `archive_annual_task` 上，而 2026 学年的台账档案
+      多数是播种/维护生成的，`archive.task_item_id` 为空 —— 走那条路催不动人；
+    - 这里以**档案**为输入（列表页手上只有 archive id），分组到负责人，
+      一人一条、按天去重，正好对得上「老师还有 N 项没交」的语义。
+
+    边界：
+    - 可见性复用 `archive_service.visibility_clauses`（与列表同一份口径），
+      任一条不可见就整体 404 —— 与 `manual_remind` 的"任一越权整体拒绝"一致；
+    - 只催 `draft` 且**已分配**的：未分配（院系公共池）没有负责人，
+      审核中的不该催，已归档/已撤销更不该催。
+    """
+    ids = list(dict.fromkeys(int(item) for item in archive_ids))[:500]
+    if not ids:
+        raise bad_request("请选择要催办的档案", ErrorCode.INVALID_PARAMETER)
+
+    # 延迟导入：`archive_service` 反向延迟导入本模块（提交/退回通知），模块级互导会成环
+    from app.services import archive_service
+
+    rows = await archive_repository.visible_by_ids(
+        session, ids, spec_clauses=archive_service.visibility_clauses(principal)
+    )
+    if len(rows) != len(ids):
+        raise not_found("档案不存在", ErrorCode.NOT_FOUND)
+
+    config = await load_config(session)
+    if not config.enabled:
+        raise bad_request("站内通知已关闭，无法催办", ErrorCode.INVALID_PARAMETER)
+
+    buckets: dict[int, list[int]] = {}
+    for row in rows:
+        if str(row.status) != "draft" or row.assign_status == "unassigned":
+            continue
+        if not row.responsible_user_id:
+            continue
+        buckets.setdefault(int(row.responsible_user_id), []).append(int(row.id))
+
+    today = await _today(session)
+    suffix = (note or "").strip()
+    out_rows: list[dict[str, Any]] = []
+    for user_id, owned in buckets.items():
+        count = len(owned)
+        base = f"你有 {count} 项当期档案还没提交，请尽快完成"
+        out_rows.append(
+            {
+                "user_id": user_id,
+                "type": str(NotificationType.MANUAL_REMIND),
+                "level": str(NotificationLevel.WARNING),
+                "title": "当期档案催办",
+                "message": _clip(f"{base}：{suffix}" if suffix else f"{base}并提交。"),
+                "ref_type": "archive",
+                # 落到第一份档案：点通知能直接进详情（`ref_type='archive'` 是全站唯一有路由的）
+                "ref_id": owned[0],
+                "dedup_key": f"archive-remind:{user_id}:{today.isoformat()}",
+            }
+        )
+
+    created = await notification_repository.create_many(session, out_rows)
+    return {
+        "notified": created,
+        "targets": len(out_rows),
+        "skipped_archives": len(rows) - sum(len(owned) for owned in buckets.values()),
+        "deduplicated": created == 0 and bool(out_rows),
+    }
+
+
 async def manual_remind(
     session: AsyncSession,
     *,

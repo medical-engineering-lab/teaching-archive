@@ -55,7 +55,7 @@ from app.core.errors import (
 )
 from app.core.logging import get_logger
 from app.core.storage_drivers import get_storage_driver
-from app.models.archive import ArchiveRevision
+from app.models.archive import Archive, ArchiveRevision
 from app.models.enums import FileKind, FormFieldType, FormType, OperationType, ResultType, TaskItemStatus
 from app.models.form import (
     ArchiveFormAttachment,
@@ -199,6 +199,13 @@ def _plain(value: Any) -> str:
         return "是" if value else "否"
     if isinstance(value, float) and value.is_integer():
         return str(int(value))
+    # Phase 241：附件列（`field_type='attachment'`）的单元格存的是
+    # `{"attachment_id": 91, "file_name": "…pdf", "file_size": 123}` ——
+    # 归档 PDF 上只出**文件名**（用户口径）；直接 str(dict) 会打出一坨 Python 字面量。
+    # 没有 file_name 的 dict（异常/半成品数据）一律出空串，绝不让 `{}` 进 PDF。
+    if isinstance(value, dict):
+        name = value.get("file_name")
+        return str(name) if name else ""
     return str(value)
 
 
@@ -1727,7 +1734,6 @@ async def generate_pdf(
     """审核通过后生成归档 PDF（幂等：同实例同版本直接返回已有成果）。"""
     moment = now or datetime.now()
     instance, form, version, item, data = await form_service._load_instance(session, instance_id)  # noqa: SLF001
-    archive = None
     if item is not None:
         task = await task_repository.get_task_by_id(session, item.task_id)
         if task is None:
@@ -1744,7 +1750,8 @@ async def generate_pdf(
             raise not_found("表单实例未关联档案", ErrorCode.NOT_FOUND)
         from app.services import archive_service
 
-        archive = await archive_service.ensure_can_edit_archive(
+        # 只借它做权限闸；档案对象本身由 `resolve_filler` 按 `instance.archive_id` 取
+        await archive_service.ensure_can_edit_archive(
             session, principal=principal, archive_id=instance.archive_id
         )
 
@@ -1763,17 +1770,12 @@ async def generate_pdf(
 
     fields = await form_service._fields_of(session, version.id)  # noqa: SLF001
     content = (data.content if data is not None else None) or {}
-    # 2026-10-05 修复：PDF 的「填表人/文件名」按**该实例所属成员**取，
-    # 项目档案里协作人的那份不能再用负责人姓名（否则清单看起来像只有负责人上传）。
-    responsible_id = (
-        int(instance.member_user_id)
-        if getattr(instance, "member_user_id", None)
-        else item.responsible_user_id
-        if item is not None
-        else (archive.responsible_user_id or archive.uploader_id or 0)
+    # 2026-10-05 起「填表人/文件名」按**该实例所属成员**取（协作人那份不能写负责人）；
+    # Phase 229（2026-11-20）：改成与预览共用 `resolve_filler`，避免两条路径各写一套回落链
+    # —— 之前预览那条没有档案级回落，项目档案的填表人就打成了「—」。
+    responsible_id, responsible = await resolve_filler(
+        session, instance=instance, item=item, data=data
     )
-    labels = await user_repository.user_labels(session, [responsible_id])
-    responsible = labels.get(responsible_id, ("", ""))[1]
     org_ids = [i for i in (instance.college_id, instance.department_id) if i is not None]
     org_names = await user_repository.names_for_departments(session, org_ids)
     meta = {
@@ -2472,6 +2474,58 @@ async def _instance_attachment_manifest(
     ]
 
 
+async def resolve_filler(
+    session: AsyncSession,
+    *,
+    instance: Any,
+    item: Any = None,
+    data: Any = None,
+) -> tuple[int, str]:
+    """解析**填表人**（Phase 229，2026-11-20 用户反馈「教师填表之后的档案填表人为空」）。
+
+    真因不是"没取到人"，而是**同一份 meta 组装被写了两遍**：归档 PDF 那条
+    （`generate_pdf`）带档案级回落，而预览 / 下载 / 历史版本都走的
+    `assemble_render_inputs` 只认 `member_user_id` 与维护项负责人 ——
+    项目档案这两者都是空（`member_user_id` 常为 NULL、`item` 为 None）→
+    `responsible_id = 0` → 姓名空 → 落款打成「填表人：—」。
+
+    统一成一条回落链，**越靠前越接近"真正把表填出来的人"**：
+
+    1. `archive_form_data.updated_by` —— 最后一次保存内容的人（教师填完就是他）；
+    2. `instance.member_user_id` —— 实例归属的协作人；
+    3. `item.responsible_user_id` —— 维护项负责人；
+    4. `archive.responsible_user_id` —— 项目档案负责人（分配后就是这位老师）；
+    5. `archive.uploader_id` —— 建档人；
+    6. `instance.created_by` —— 实例创建人（兜底，至少不会打出「—」）。
+
+    返回 `(user_id, 姓名)`；全都取不到才返回 `(0, "")`，由调用方渲染「—」。
+    姓名优先 `real_name`，为空退回 `username`（避免账号没填真名时又变成空）。
+    """
+    candidates: list[int] = []
+    if data is not None:
+        candidates.append(int(getattr(data, "updated_by", 0) or 0))
+    candidates.append(int(getattr(instance, "member_user_id", 0) or 0))
+    if item is not None:
+        candidates.append(int(getattr(item, "responsible_user_id", 0) or 0))
+    if getattr(instance, "archive_id", None):
+        archive = await session.get(Archive, int(instance.archive_id))
+        if archive is not None:
+            candidates.append(int(archive.responsible_user_id or 0))
+            candidates.append(int(archive.uploader_id or 0))
+    candidates.append(int(getattr(instance, "created_by", 0) or 0))
+
+    ordered = [uid for uid in candidates if uid]
+    if not ordered:
+        return 0, ""
+    labels = await user_repository.user_labels(session, ordered)
+    for uid in ordered:
+        username, real_name = labels.get(uid, ("", ""))
+        name = (real_name or "").strip() or (username or "").strip()
+        if name:
+            return uid, name
+    return 0, ""
+
+
 async def assemble_render_inputs(
     session: AsyncSession,
     *,
@@ -2480,22 +2534,22 @@ async def assemble_render_inputs(
     version: Any,
     item: Any,
     content: dict[str, Any],
+    data: Any = None,
 ) -> dict[str, Any]:
     """按 (实例, 表版本, **content**) 组装渲染所需的**全部输入**（**不做**权限校验）。
 
     Phase 134 抽出的**单一真源**：`load_instance_render_inputs`（当前内容）与
     `render_revision_pdf`（历史版本快照）共用 —— 两者只差"内容从哪来"，
     meta / 建议文件名 / 附件清单的算法**不许抄第二份**（抄了就会悄悄漂移）。
+
+    Phase 229：`data` 传入时用它取 `updated_by` 当填表人（历史版本快照不传，
+    因为 `updated_by` 是"最后一次编辑者"，对旧版本是错的人）。
     """
     fields = await form_service._fields_of(session, version.id)  # noqa: SLF001
     moment = datetime.now()
-    responsible_id = int(
-        getattr(instance, "member_user_id", None)
-        or (item.responsible_user_id if item is not None else None)
-        or 0
+    _responsible_id, responsible = await resolve_filler(
+        session, instance=instance, item=item, data=data
     )
-    labels = await user_repository.user_labels(session, [responsible_id]) if responsible_id else {}
-    responsible = labels.get(responsible_id, ("", ""))[1]
     org_ids = [i for i in (instance.college_id, instance.department_id) if i is not None]
     org_names = await user_repository.names_for_departments(session, org_ids)
     meta = {
@@ -2544,7 +2598,13 @@ async def load_instance_render_inputs(
     )
     content = (data.content if data is not None else None) or {}
     return await assemble_render_inputs(
-        session, instance=instance, form=form, version=version, item=item, content=content
+        session,
+        instance=instance,
+        form=form,
+        version=version,
+        item=item,
+        content=content,
+        data=data,
     )
 
 
@@ -2923,6 +2983,7 @@ __all__ = [
     "render_empty_pdf",
     "render_instance_pdf",
     "render_revision_pdf",
+    "resolve_filler",
     "revision_render_key",
     "sanitize_filename_part",
 ]

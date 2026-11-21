@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime
 from typing import Any
 
@@ -89,6 +90,13 @@ def _sample_value(field_type: str, label: str, options: dict[str, Any] | None) -
         return choices[0]
     if field_type == str(FormFieldType.TEXTAREA):
         return f"{label}测试内容。\n第二段长文本，验证 PDF 分段渲染不破坏版式。"
+    # Phase 230：字段可能带 `options.pattern`（如「起止时间」要求 2020-09 至 2024-06），
+    # 示例值必须自己符合写法 —— 否则这条链路测的就是「非法值也能过」。
+    pattern = (options or {}).get("pattern")
+    if pattern:
+        for candidate in ("2023-09 至 2024-06", "2023-09", "2023"):
+            if re.fullmatch(pattern, candidate):
+                return candidate
     return f"{label}示例"
 
 

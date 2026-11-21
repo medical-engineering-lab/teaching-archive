@@ -18,7 +18,7 @@ import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
 }
 
@@ -117,12 +117,14 @@ describe('Phase 152 §1：配置类操作留在卡片', () => {
 })
 
 describe('Phase 152 §3-B/C：教师端只改形态，能力不变', () => {
-  it('三个页签保留', () => {
+  it('四个页签保留', () => {
     const tpl = renderArea(TEACHER)
-    for (const name of ['pending', 'submitted', 'archived']) {
+    // 2026-11-18：新增「档案填报」（name=assigned）并排到第一；「我维护中的档案」改名「维护档案」
+    for (const name of ['assigned', 'pending', 'submitted', 'archived']) {
       expect(tpl).toContain(`name="${name}"`)
     }
-    expect(tpl).toContain('我维护中的档案')
+    expect(tpl).toContain('档案填报')
+    expect(tpl).toContain('维护档案')
     expect(tpl).toContain('已提交')
     expect(tpl).toContain('已归档')
   })

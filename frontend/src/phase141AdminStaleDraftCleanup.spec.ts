@@ -6,7 +6,7 @@ import { readFileSync } from 'node:fs'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')

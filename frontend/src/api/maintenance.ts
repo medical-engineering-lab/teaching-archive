@@ -772,13 +772,19 @@ export interface SelfAssignmentResult {
   items: number[]
 }
 
-/** 我维护的档案：列表（服务端强制只看本人）。 */
+/**
+ * 我维护的档案：列表（服务端强制只看本人）。
+ *
+ * Phase 239：`include_archived` —— 默认（不传 / false）沿用 Phase 150 口径，
+ * 已归档档案**不下发**；「维护档案」页要展示「已归档」状态卡，必须传 true。
+ */
 export async function listSelfAssignments(params: {
   status?: string
   year?: number
   term?: number
   page?: number
   page_size?: number
+  include_archived?: boolean
 } = {}): Promise<Page<MaintenanceAssignmentRow>> {
   const response = await http.get<ApiEnvelope<Page<MaintenanceAssignmentRow>>>(
     '/maintenance/self/assignments',
@@ -1071,15 +1077,27 @@ export interface ProjectCreatePayload {
    * （表格模式取第一张表的栏目；无表格模式退到第一个一级主题）。可留空。
    */
   category_id?: number | null
+  /**
+   * 2026-11-19：「档案类别」= 一级栏目（S1–S9）的 id。
+   * 传了 = 学院定了类别（落档到该类别，并锁 category_id → 教研室只能在该类别下选表）；
+   * 不传 = 选「全部」，不限类别（类别不锁，教研室可自由选表）。
+   */
+  topic_id?: number | null
   department_ids?: number[]
   owner_user_id?: number | null
   deadline?: string | null
   description?: string | null
   /** Phase 50：直建通道 —— 协作人（可多个，不含负责人）。 */
   contributor_ids?: number[]
-  /** Phase 50：完成形式（表格 → FORM_ONLY / 无表格 → ATTACHMENT_ONLY）。 */
+  /**
+   * Phase 50：档案模式（`FORM_ONLY` 在线填表 / `ATTACHMENT_ONLY` 仅文件 / `FORM_AND_ATTACHMENT` 两可）。
+   *
+   * 2026-11-19：学院下发时不再选表，「完成形式」单选也下线 —— 学院下发一律传
+   * `FORM_AND_ATTACHMENT`（表由教研室在「项目配置」选）。**不能省略该字段**：
+   * 后端缺省按 `FORM_ONLY` 处理，而 `FORM_ONLY` 必须带 `form_ids`。
+   */
   archive_mode?: ArchiveMode | null
-  /** Phase 50：表格模式下的表格多选（每张表默认归属负责人）。 */
+  /** Phase 50：表格模式下的表格多选（每张表默认归属负责人）。学院下发已不再传。 */
   form_ids?: number[]
   /** Phase 50：档案编号（留空自动生成；手填后端校验唯一 + 格式）。 */
   archive_no?: string | null

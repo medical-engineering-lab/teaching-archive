@@ -1,4 +1,4 @@
-﻿"""精确复测：软件教研室的待审任务项，被授权的教师能否看到并审核。"""
+﻿"""精确复测：计算机应用教研室的待审任务项，被授权的教师能否看到并审核。"""
 from __future__ import annotations
 import json, sys
 from pathlib import Path
@@ -31,17 +31,17 @@ gm, gm_csrf, gm_jar = login("GM", "gm")
 t1, t1_csrf, t1_jar = login("1", "t1")
 wang, w_csrf, w_jar = login("wangxm", "wang")
 
-# 授权：教师王小明 审 软件教研室 教师
+# 授权：教师王小明 审 计算机应用教研室 教师
 code, body = call(gm, gm_jar, "POST", "/review-grants/batch", csrf=gm_csrf,
                   data={"grantee_user_id": 19, "college_id": 1, "scope_level": "ROOM_TEACHER",
                         "department_ids": [3], "can_reject": True, "remark": "精确复测"})
 gid = body["data"][0]["id"] if ok(body) and body.get("data") else None
-check("1 授权教师王小明为软件教研室审核人", bool(gid), f"grant={gid}")
+check("1 授权教师王小明为计算机应用教研室审核人", bool(gid), f"grant={gid}")
 
-# 给教师1 造一个软件教研室的新任务项（主题1），填写并提交
+# 给教师1 造一个计算机应用教研室的新任务项（主题1），填写并提交
 code, body = call(gm, gm_jar, "POST", "/archive-tasks/publish", csrf=gm_csrf,
                   data={"year": 2026, "term": 2, "topic_ids": [1], "member_ids": [3],
-                        "name": "【复测】软件教研室任务项", "task_kind": "ADHOC", "bind_mode": "NONE",
+                        "name": "【复测】计算机应用教研室任务项", "task_kind": "ADHOC", "bind_mode": "NONE",
                         "allow_extra": True, "force_add": True, "requirement": "复测"})
 tid = body["data"]["task_ids"][0] if ok(body) else None
 items = call(gm, gm_jar, "GET", f"/archive-tasks/{tid}/items")[1].get("data", []) if tid else []
@@ -51,7 +51,7 @@ if item:
     inst = call(t1, t1_jar, "POST", f"/archive-forms/task-items/{item['id']}/instance-for-form", csrf=t1_csrf, data={"form_id": 1})[1]
     if ok(inst):
         call(t1, t1_jar, "PUT", f"/archive-forms/instances/{inst['data']['id']}/draft", csrf=t1_csrf,
-             data={"content": {"history": "复测：软件教研室任务项"}})
+             data={"content": {"history": "复测：计算机应用教研室任务项"}})
     code, body = call(t1, t1_jar, "POST", f"/archive-task-items/{item['id']}/submit", csrf=t1_csrf)
     check("3 教师1 提交 → 待审核", ok(body) and (body.get("data") or {}).get("status") == "submitted", f"HTTP {code}")
 

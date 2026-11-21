@@ -80,7 +80,7 @@ check("重复派发同主题任务（复用已有任务）返回 200", ok(body),
 
 code, body = call(gm, gm_jar, "GET", "/archive-tasks?year=2026&page=1&page_size=50")
 tasks = body.get("data", {}).get("items", []) if ok(body) else []
-t_s1_soft = next((t for t in tasks if t.get("topic_id") == 1 and t.get("department_name") == "软件教研室"), None)
+t_s1_soft = next((t for t in tasks if t.get("topic_id") == 1 and t.get("department_name") == "计算机应用教研室"), None)
 check(
     "复用任务时『表格要求』被同步为指定表格(task.bind_mode=SPECIFIED)",
     bool(t_s1_soft) and t_s1_soft.get("bind_mode") == "SPECIFIED",

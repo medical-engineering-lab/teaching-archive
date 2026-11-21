@@ -135,7 +135,7 @@ class UserImportPreviewRow(BaseModel):
     employee_no: str
     real_name: str
     username: str
-    org_path: str = Field(description="归属展示，如「计算机学院 / 软件教研室」")
+    org_path: str = Field(description="归属展示，如「计算机学院 / 计算机应用教研室」")
     role_names: str = Field(description="角色展示，如「教师」")
 
 

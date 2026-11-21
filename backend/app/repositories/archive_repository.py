@@ -75,6 +75,8 @@ CLAUSE_KINDS = frozenset(
         "member",
         # 4.4 数据范围例外：例外节点本身（college_id 或 department_id 命中即可见）
         "exception_org",
+        # 2026-11-17：院系级「未分配」公共池 —— 本院范围内尚未下发教研室的档案
+        "unassigned_pool",
     }
 )
 
@@ -127,6 +129,15 @@ def visibility_condition(
                     Archive.department_id == clause.value,
                 )
             )
+        elif clause.kind == "unassigned_pool" and clause.value is not None:
+            # 2026-11-17：院系级公共池 —— 本院内 `assign_status='unassigned'` 的档案对
+            # 本院所有教研室主任可见（可认领），但别院的公共池仍然不可见。
+            conditions.append(
+                and_(
+                    Archive.college_id == clause.value,
+                    Archive.assign_status == "unassigned",
+                )
+            )
     if not conditions:
         return false()
     return or_(*conditions)
@@ -155,6 +166,7 @@ def _apply_filters(
     uploader_id: int | None = None,
     file_type: str | None = None,
     status: str | None = None,
+    assign_status: str | None = None,
     task_item_id: int | None = None,
     source: str | None = None,
     archive_type: str | None = None,
@@ -204,6 +216,10 @@ def _apply_filters(
         stmt = stmt.where(Archive.deleted_at.is_not(None))
     elif status:
         stmt = stmt.where(Archive.status == status)
+    # 2026-11-17：分配状态筛选（`unassigned` = 院系级公共池）。
+    # 与 `status` **正交** —— 档案可以既「未分配」又「已归档」，两者能同时生效。
+    if assign_status:
+        stmt = stmt.where(Archive.assign_status == assign_status)
     if task_item_id is not None:
         stmt = stmt.where(Archive.task_item_id == task_item_id)
     # Phase 54：来源口径**统一为三种** —— manual 手工上传 / maintenance 维护生成 /
@@ -313,6 +329,26 @@ async def get_by_id(
         stmt = stmt.where(Archive.deleted_at.is_(None))
     result = await session.execute(stmt)
     return result.scalar_one_or_none()
+
+
+async def visible_by_ids(
+    session: AsyncSession,
+    archive_ids: list[int],
+    *,
+    spec_clauses: tuple[VisibilityClause, ...] | None = None,
+) -> list[Archive]:
+    """按主键批量取**当前账号可见**的档案（Phase 233：催办前的越权校验）。
+
+    与 `search` 用**同一个** `visibility_condition`：可见性只有一份口径，
+    催办这种"写"动作尤其不能自己再拼一遍范围条件。
+    """
+    if not archive_ids:
+        return []
+    stmt = select(Archive).where(Archive.id.in_(archive_ids), Archive.deleted_at.is_(None))
+    if spec_clauses is not None:
+        stmt = stmt.where(visibility_condition(spec_clauses))
+    result = await session.execute(stmt)
+    return list(result.scalars().all())
 
 
 async def by_ids(

@@ -38,7 +38,7 @@ import { usePdfPreview, __resetPdfPreviewForTest } from '@/composables/usePdfPre
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 /** 去掉注释，避免「只写在注释里」被当成实现。 */

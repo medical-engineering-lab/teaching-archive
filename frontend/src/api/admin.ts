@@ -274,7 +274,7 @@ export interface UserExportQuery {
  * 导出人员清单（Phase 186）。
  *
  * 返回 `{ blob, fileName }`：文件名由后端按数据范围 + 日期给
- * （`人员清单_软件教研室_20261023.xlsx`），取不到才回退 `人员清单.xlsx`。
+ * （`人员清单_计算机应用教研室_20261023.xlsx`），取不到才回退 `人员清单.xlsx`。
  * 之前只返回 Blob、文件名写死 `users.xlsx`，第二次下载就变成 `users (1).xlsx`。
  */
 export async function exportUsers(

@@ -163,8 +163,9 @@
 - **源码顺序守卫（防「顺手把状态闸挪到管理员之后」）**：
   - `Phase 191 已废止该锚点`
 - **前端（只读能力位，零改动）**：
-  - `frontend/src/phase98MaterialIntegrity.spec.ts::唯一来源 =`
-    （源码级钉 `capabilities.can_add_entry` 为唯一来源；前端不判角色 / 状态）
+  - `frontend/src/phase98MaterialIntegrity.spec.ts::Phase 240：`+ 新增材料 ▾` 与档案级能力位`
+    （Phase 240 起「`+ 新增材料 ▾`」入口整体下线，原锚点 `::唯一来源 =`（钉
+    `capabilities.can_add_entry` 为唯一来源）随入口消失而失效，改为钉「入口与能力位一起退场」）
 
 ## 不变式
 

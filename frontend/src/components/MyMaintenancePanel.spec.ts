@@ -5,11 +5,12 @@
  *
  * Phase 175 起，「新增维护档案」改成三栏配置器（与管理端共用 `MaintenanceFormPicker`），
  * 相关行为（不选表不能提交 / payload 非空 / 两种角色一致 / 结果四态）迁到
- * `phase175SelfMaintenanceConfig.spec.ts`，这里只留列表与本面板的旧契约。
+ * `phase175SelfMaintenanceConfig.spec.ts`（Phase 239 已随自配置入口一并删除），
+ * 这里只留列表与本面板的契约。
  */
 import { describe, expect, it, vi } from 'vitest'
 import { mount } from '@vue/test-utils'
-import ElementPlus, { ElMessage, ElMessageBox } from 'element-plus'
+import ElementPlus, { ElMessageBox } from 'element-plus'
 
 const push = vi.fn()
 const replace = vi.fn()
@@ -128,12 +129,12 @@ function factory() {
   })
 }
 
-describe('我维护的档案面板', () => {
+describe('维护档案面板', () => {
   it('没有「配置教师 / 下级人员」选择入口（只管自己）', async () => {
     const wrapper = factory()
     await vi.waitFor(() => expect(mocks.selfList).toHaveBeenCalled())
     const text = wrapper.text()
-    expect(text).toContain('我维护的档案')
+    expect(text).toContain('维护档案')
     expect(text).not.toContain('配置教师')
     expect(text).not.toContain('教研室管理员')
     expect(wrapper.find('.teacher-radio-list').exists()).toBe(false)
@@ -181,31 +182,6 @@ describe('我维护的档案面板', () => {
     confirm.mockRestore()
   })
 
-  it('Phase 163A：`revived` 不再驱动任何成功文案', async () => {
-    const success = vi.spyOn(ElMessage, 'success')
-    const wrapper = factory()
-    await vi.waitFor(() => expect(mocks.selfList).toHaveBeenCalled())
-    const vm = wrapper.vm as unknown as {
-      selectedForms: { form_id: number; display_no: string; form_name: string }[]
-      submitCreate: () => Promise<void>
-    }
-    const picked = [{ form_id: 11, display_no: 'S1-1', form_name: '教研活动记录' }]
-    vm.selectedForms = picked
-
-    // 后端即便还带着 `revived: 1`（老形状），前端也不许再说「已恢复」
-    mocks.selfCreate.mockResolvedValueOnce({ created: 0, revived: 1, skipped: 0, items: [9] })
-    await vm.submitCreate()
-    expect(success).not.toHaveBeenCalledWith('已恢复该维护档案（重新开始维护）')
-
-    // 自愈（配置在、材料缺失）是独立的一档，文案是「补齐材料」
-    success.mockClear()
-    // 提交后勾选会被清空（弹窗收尾），第二次提交前重新选一张
-    vm.selectedForms = picked
-    mocks.selfCreate.mockResolvedValueOnce({ created: 0, revived: 0, repaired: 1, items: [9] })
-    await vm.submitCreate()
-    expect(success).toHaveBeenCalledWith('已补齐 1 张表的缺失材料')
-    success.mockRestore()
-  })
 })
 
 /**
@@ -251,7 +227,7 @@ describe('Phase 151：学年分组卡片', () => {
     }),
   ]
 
-  it('按学年分组、默认只展开当前学年；已归档行不渲染', async () => {
+  it('按学年分组、默认只展开当前学年（Phase 239：归档行不再被剔除）', async () => {
     mocks.selfList.mockResolvedValueOnce({ items: CARD_ROWS, total: CARD_ROWS.length })
     const wrapper = factory()
     await vi.waitFor(() => expect(wrapper.text()).toContain('2026-2027 学年'))
@@ -259,9 +235,13 @@ describe('Phase 151：学年分组卡片', () => {
     // 当前学年（2026）展开 → 卡片可见
     expect(text).toContain('发展史')
     expect(text).toContain('集体备课')
-    // 已归档档案（2025）直接不下发到列表
-    expect(text).not.toContain('已归档档案')
-    expect(text).not.toContain('2025-2026 学年')
+    // Phase 239 推翻 Phase 150 在本页的口径：归档行也要下发（否则「已归档」卡永远是 0）
+    expect(firstArg(mocks.selfList)).toMatchObject({ include_archived: true })
+    // 应报 = 待填报 2 + 已归档 1，四个数字都在卡上
+    expect(text).toContain('应报')
+    expect(text).toContain('待填报')
+    expect(text).toContain('审核中')
+    expect(text).toContain('已归档')
   })
 
   it('卡片操作区只放配置类操作（撤销 / 删除记录），档案类操作点卡片进详情', async () => {
@@ -277,17 +257,25 @@ describe('Phase 151：学年分组卡片', () => {
     expect(wrapper.findAll('.archive-row.is-clickable').length).toBeGreaterThan(0)
   })
 
-  it('状态下拉只过滤已加载列表（不再把 status 塞进请求参数）', async () => {
+  it('状态统计卡只过滤已加载列表（纯前端，不把状态塞进请求参数）', async () => {
     mocks.selfList.mockResolvedValueOnce({ items: CARD_ROWS, total: CARD_ROWS.length })
     const wrapper = factory()
     await vi.waitFor(() => expect(wrapper.text()).toContain('发展史'))
     expect(firstArg(mocks.selfList)).not.toHaveProperty('status')
     expect(firstArg(mocks.selfList)).not.toHaveProperty('term')
-    const vm = wrapper.vm as unknown as { stateFilter: string }
-    vm.stateFilter = 'finalized'
+
+    // 点「已归档」→ 只剩归档那一行，且它所在学年组要自动展开（否则点了看不到东西）
+    const vm = wrapper.vm as unknown as { selectStat: (key: string) => void }
+    vm.selectStat('archived')
     await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('集体备课')
+    expect(wrapper.text()).toContain('已归档档案')
     expect(wrapper.text()).not.toContain('发展史')
+    expect(wrapper.text()).not.toContain('集体备课')
+
+    // 点回「应报」→ 三行都回来
+    vm.selectStat('all')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('发展史')
   })
 })
 
@@ -364,8 +352,8 @@ describe('Phase 92 §I.3（候选 A）：合成行（assignment_id == null）', 
  * 为 null 的老数据）、项目只显示项目；③与学年 + 状态组合；④切筛选**不再调接口**；
  * ⑤教研管理员与院系管理员渲染完全一致。
  */
-describe('Phase 178：档案类型三段筛选', () => {
-  const typeRow = (over: Record<string, unknown>) => ({
+describe('Phase 239：状态统计卡（应报 / 待填报 / 审核中 / 已归档）', () => {
+  const statRow = (over: Record<string, unknown>) => ({
     assignment_id: 300,
     item_id: 200,
     item_status: 'draft',
@@ -382,129 +370,136 @@ describe('Phase 178：档案类型三段筛选', () => {
     copies: 1,
     required: true,
     remark: null,
-    status: 'active',
+    status: 'draft',
     archive_id: 500,
+    archive_status: null,
     archive_type: 'MAINTENANCE',
     ...over,
   })
 
-  /** 三条 2026 行：个人 / 老数据（`archive_type` 为 null）/ 项目。 */
-  const TYPE_ROWS = [
-    typeRow({ assignment_id: 301, item_id: 201, form_name: '个人A' }),
-    typeRow({ assignment_id: 302, item_id: 202, form_name: '个人B老数据', archive_type: null }),
-    typeRow({
+  /** 四条：草稿 / 审核中（项目）/ 当年已归档 / 往年已归档。 */
+  const STAT_ROWS = [
+    statRow({ assignment_id: 301, item_id: 201, form_name: '草稿甲', item_status: 'draft' }),
+    statRow({
+      assignment_id: 302,
+      item_id: 202,
+      form_name: null,
+      project_name: '在审项目',
+      archive_type: 'PROJECT',
+      item_status: 'submitted',
+      status: 'submitted',
+      archive_status: 'submitted',
+    }),
+    statRow({
       assignment_id: 303,
       item_id: 203,
-      form_name: null,
-      archive_type: 'PROJECT',
-      project_name: '课程建设项目',
+      form_name: '归档丙',
+      item_status: 'archived',
+      status: 'archived',
+      archive_status: 'archived',
+    }),
+    statRow({
+      assignment_id: 304,
+      item_id: 204,
+      form_name: '往年归档丁',
+      year: 2025,
+      item_status: 'archived',
+      status: 'archived',
+      archive_status: 'archived',
     }),
   ]
 
-  /** 取三段按钮的可见文案（把换行/缩进折成单个空格）。 */
-  function typeTabs(wrapper: ReturnType<typeof factory>): string[] {
-    return wrapper
-      .findAll('.archive-type-filter [role="tab"]')
-      .map((tab) => tab.text().replace(/\s+/g, ' '))
+  function statCards(wrapper: ReturnType<typeof factory>) {
+    return wrapper.findAll('.stat-bar .stat-cell').map((el) => ({
+      label: el.find('.stat-label').text(),
+      count: el.find('.stat-value').text(),
+    }))
   }
 
-  it('出现三段筛选且不再有「请选择」；计数按已加载列表算', async () => {
-    mocks.selfList.mockResolvedValueOnce({ items: TYPE_ROWS, total: TYPE_ROWS.length })
+  it('四张卡都在；类型三段筛选已撤掉', async () => {
+    mocks.selfList.mockResolvedValueOnce({ items: STAT_ROWS, total: STAT_ROWS.length })
     const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('个人A'))
-    expect(typeTabs(wrapper)).toEqual(['全部 (3)', '维护档案 (2)', '项目档案 (1)'])
-    // 原来的类型 el-select 空值显示「请选择」—— 这个弱入口必须消失
+    await vi.waitFor(() => expect(wrapper.text()).toContain('草稿甲'))
+    expect(statCards(wrapper)).toEqual([
+      { label: '应报', count: '4' },
+      { label: '待填报', count: '1' },
+      { label: '审核中', count: '1' },
+      { label: '已归档', count: '2' },
+    ])
+    // 用户要「去掉 维护档案 / 项目档案 选项」——这两段按钮不许再出现
+    expect(wrapper.find('.archive-type-filter').exists()).toBe(false)
     expect(wrapper.text()).not.toContain('请选择')
-    // 默认「全部」：个人与项目同屏
-    expect(wrapper.text()).toContain('个人A')
-    expect(wrapper.text()).toContain('课程建设项目')
   })
 
-  it('选「维护档案」只留个人（`archive_type` 为 null 的老数据也算个人）', async () => {
-    mocks.selfList.mockResolvedValueOnce({ items: TYPE_ROWS, total: TYPE_ROWS.length })
+  it('点「待填报」只留草稿行', async () => {
+    mocks.selfList.mockResolvedValueOnce({ items: STAT_ROWS, total: STAT_ROWS.length })
     const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('个人A'))
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'personal'
+    await vi.waitFor(() => expect(wrapper.text()).toContain('草稿甲'))
+    const vm = wrapper.vm as unknown as { selectStat: (key: string) => void }
+    vm.selectStat('todo')
     await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('个人A')
-    expect(wrapper.text()).toContain('个人B老数据')
-    expect(wrapper.text()).not.toContain('课程建设项目')
+    expect(wrapper.text()).toContain('草稿甲')
+    expect(wrapper.text()).not.toContain('在审项目')
+    expect(wrapper.text()).not.toContain('归档丙')
+    // 卡片状态文案仍是「草稿」，不是把整页都写成「待填报」
+    expect(wrapper.text()).toContain('草稿')
   })
 
-  it('选「项目档案」只留项目', async () => {
-    mocks.selfList.mockResolvedValueOnce({ items: TYPE_ROWS, total: TYPE_ROWS.length })
+  it('点「审核中」只留在审行，且状态标签是「审核中」而不是「草稿」', async () => {
+    mocks.selfList.mockResolvedValueOnce({ items: STAT_ROWS, total: STAT_ROWS.length })
     const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('个人A'))
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'project'
+    await vi.waitFor(() => expect(wrapper.text()).toContain('草稿甲'))
+    const vm = wrapper.vm as unknown as { selectStat: (key: string) => void }
+    vm.selectStat('reviewing')
     await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('课程建设项目')
-    expect(wrapper.text()).not.toContain('个人A')
-    expect(wrapper.text()).not.toContain('个人B老数据')
+    expect(wrapper.text()).toContain('在审项目')
+    expect(wrapper.text()).not.toContain('草稿甲')
+    // `maintenanceCardState` 只有 4 态，会把 submitted 归成「草稿」—— Phase 239 用桶取文案修掉了
+    expect(wrapper.findAll('.archive-row__side .el-tag').map((el) => el.text())).toContain('审核中')
   })
 
-  it('学年 + 状态 + 类型可组合，计数随学年 / 状态联动', async () => {
-    const rows = [
-      typeRow({ assignment_id: 311, item_id: 211, form_name: '个人草稿', item_status: 'draft' }),
-      typeRow({
-        assignment_id: 312,
-        item_id: 212,
-        form_name: null,
-        project_name: '当年项目',
-        archive_type: 'PROJECT',
-        item_status: 'finalized',
-      }),
-      typeRow({
-        assignment_id: 313,
-        item_id: 213,
-        form_name: null,
-        project_name: '往年项目',
-        archive_type: 'PROJECT',
-        item_status: 'draft',
-        year: 2025,
-      }),
-    ]
-    mocks.selfList.mockResolvedValueOnce({ items: rows, total: rows.length })
+  it('点「已归档」只留归档行（含往年），并自动展开它所在的学年组', async () => {
+    mocks.selfList.mockResolvedValueOnce({ items: STAT_ROWS, total: STAT_ROWS.length })
     const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('个人草稿'))
+    await vi.waitFor(() => expect(wrapper.text()).toContain('草稿甲'))
+    // 往年那一组默认收起
+    expect(wrapper.text()).not.toContain('往年归档丁')
+    const vm = wrapper.vm as unknown as { selectStat: (key: string) => void }
+    vm.selectStat('archived')
+    await wrapper.vm.$nextTick()
+    expect(wrapper.text()).toContain('归档丙')
+    expect(wrapper.text()).not.toContain('草稿甲')
+    expect(wrapper.text()).not.toContain('在审项目')
+
+    // 往年那一组默认收起 → 手动展开后也应可见（切桶会重置展开态到当前学年）
+    const past = wrapper
+      .findAll('.year-group__title')
+      .find((btn) => btn.text().includes('2025-2026'))
+    expect(past, '缺少 2025-2026 学年分组').toBeTruthy()
+    await past!.trigger('click')
+    expect(wrapper.text()).toContain('往年归档丁')
+  })
+
+  it('学年筛选联动计数，切卡不重新请求接口', async () => {
+    mocks.selfList.mockResolvedValueOnce({ items: STAT_ROWS, total: STAT_ROWS.length })
+    const wrapper = factory()
+    await vi.waitFor(() => expect(wrapper.text()).toContain('草稿甲'))
+    const before = mocks.selfList.mock.calls.length
     const vm = wrapper.vm as unknown as {
-      typeFilter: string
       yearFilter: number | null
-      stateFilter: string
+      selectStat: (key: string) => void
     }
 
-    // 不限学年：3 条（2025 那一组默认收起，但计数按全体算）
-    expect(typeTabs(wrapper)).toEqual(['全部 (3)', '维护档案 (1)', '项目档案 (2)'])
-
-    // 限定 2026 → 计数联动
     vm.yearFilter = 2026
     await wrapper.vm.$nextTick()
-    expect(typeTabs(wrapper)).toEqual(['全部 (2)', '维护档案 (1)', '项目档案 (1)'])
-    expect(wrapper.text()).not.toContain('往年项目')
+    expect(statCards(wrapper)).toEqual([
+      { label: '应报', count: '3' },
+      { label: '待填报', count: '1' },
+      { label: '审核中', count: '1' },
+      { label: '已归档', count: '1' },
+    ])
 
-    // 再叠类型：只剩当年的项目
-    vm.typeFilter = 'project'
-    await wrapper.vm.$nextTick()
-    expect(wrapper.text()).toContain('当年项目')
-    expect(wrapper.text()).not.toContain('个人草稿')
-
-    // 再叠状态：项目是已提交，草稿状态下应一份都不剩
-    vm.stateFilter = 'draft'
-    await wrapper.vm.$nextTick()
-    expect(wrapper.text()).not.toContain('当年项目')
-    expect(wrapper.text()).toContain('没有符合筛选条件的档案')
-  })
-
-  it('切换类型筛选不重新请求接口（纯前端过滤）', async () => {
-    mocks.selfList.mockResolvedValueOnce({ items: TYPE_ROWS, total: TYPE_ROWS.length })
-    const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('个人A'))
-    const before = mocks.selfList.mock.calls.length
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'personal'
-    await wrapper.vm.$nextTick()
-    vm.typeFilter = 'project'
+    vm.selectStat('archived')
     await wrapper.vm.$nextTick()
     expect(mocks.selfList.mock.calls.length).toBe(before)
   })
@@ -512,14 +507,12 @@ describe('Phase 178：档案类型三段筛选', () => {
   it('教研管理员与院系管理员渲染完全一致（同一组件、不按角色分叉）', async () => {
     const render = async (role: 'DEPARTMENT_ADMIN' | 'COLLEGE_ADMIN') => {
       mocks.adminRole = role
-      mocks.selfList.mockResolvedValueOnce({ items: TYPE_ROWS, total: TYPE_ROWS.length })
+      mocks.selfList.mockResolvedValueOnce({ items: STAT_ROWS, total: STAT_ROWS.length })
       const wrapper = factory()
-      await vi.waitFor(() => expect(wrapper.text()).toContain('个人A'))
+      await vi.waitFor(() => expect(wrapper.text()).toContain('草稿甲'))
       const snapshot = {
-        tabs: typeTabs(wrapper),
-        cards: wrapper.findAll('.archive-row').map((row) => row.text().replace(/\s+/g, ' ')),
-        // 卡片标题行里的 el-tag 就是类型标签（本面板没有 detailExtra 插槽；
-        // el-tag 外层有 transition，所以用后代选择器而不是 `>`）
+        cards: statCards(wrapper),
+        rows: wrapper.findAll('.archive-row').map((row) => row.text().replace(/\s+/g, ' ')),
         typeLabels: wrapper.findAll('.archive-row__title .el-tag').map((el) => el.text()),
       }
       wrapper.unmount()
@@ -529,7 +522,6 @@ describe('Phase 178：档案类型三段筛选', () => {
     const asDepartment = await render('DEPARTMENT_ADMIN')
     const asCollege = await render('COLLEGE_ADMIN')
     expect(asCollege).toEqual(asDepartment)
-    // 卡片类型标签也已从「个人档案」改成「维护档案」，与筛选文案同源
     expect(asDepartment.typeLabels).toContain('维护档案')
     expect(asDepartment.typeLabels).toContain('项目档案')
     expect(asDepartment.typeLabels).not.toContain('个人档案')

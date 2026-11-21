@@ -78,7 +78,19 @@ class _FakeSession:
 
 def _wire_create(monkeypatch: pytest.MonkeyPatch) -> dict:  # noqa: ANN001
     """打掉 create_archive 全部 DB 协作者，捕获关键调用。"""
-    captured: dict = {"versions": [], "create_kwargs": {}, "code_kwargs": {}, "audits": []}
+    captured: dict = {
+        "versions": [],
+        "create_kwargs": {},
+        "code_kwargs": {},
+        "audits": [],
+        # Phase 240：`ATTACHMENT_ONLY` + 无表的建档会顺手铺一条材料，
+        # 这里同样打桩（本文件测的是 `archive_member` OWNER 行，不是材料本身）。
+        "materials": [],
+    }
+
+    async def _create_material(session, **kwargs):  # noqa: ANN001, ANN003
+        captured["materials"].append(kwargs)
+        return SimpleNamespace(id=9001, **kwargs)
 
     async def _new_archive(session, **kwargs):  # noqa: ANN001, ANN003
         captured["create_kwargs"] = kwargs
@@ -130,6 +142,11 @@ def _wire_create(monkeypatch: pytest.MonkeyPatch) -> dict:  # noqa: ANN001
         archive_code_service, "theme_code_for_category", _async_return("M")
     )
     monkeypatch.setattr(archive_code_service, "generate_archive_no", _generate_archive_no)
+
+    # Phase 240：建档链新增「文件上传类 → 铺一条无表材料」分支，同样打掉
+    from app.services import archive_entry_service
+
+    monkeypatch.setattr(archive_entry_service, "create_material", _create_material)
     return captured
 
 

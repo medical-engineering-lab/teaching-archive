@@ -315,7 +315,7 @@ describe('Phase 105 §三：申请修改 / 文件版本删除（原归档文件�
    */
   it('文件版本删除路径已不在材料清单：`deleteMode` prop 与删除入口一并退役', () => {
     const raw = readFileSync(
-      new URL('./components/ArchiveEntryContent.vue', import.meta.url).pathname.replace(
+      decodeURIComponent(new URL('./components/ArchiveEntryContent.vue', import.meta.url).pathname).replace(
         /^\/+/,
         '',
       ),
@@ -382,7 +382,7 @@ describe('Phase 105 §七.6：档案级历史（⚠️ 2026-10-13 推翻：只�
   it('`ArchiveHistoryTab` 的档案级历史**现有**「回退 / 删除」入口（Phase 108 §6.3 整档提交与回退记录）', async () => {
     const { readFileSync } = await import('node:fs')
     const fileUrl = new URL('./components/ArchiveHistoryTab.vue', import.meta.url)
-    const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+    const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
     const raw = readFileSync(filePath, 'utf-8')
     // 区块已改名 + 可回退 / 删除（本用例原为「只读，不参与新流程」的 not.toContain 反向钉法）
     expect(raw).toContain('整档提交与回退记录')

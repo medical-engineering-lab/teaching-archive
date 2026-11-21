@@ -88,3 +88,36 @@ archive_form_pdf      PDF 成果（不可变）：基于哪个版本模板生成
 
 - **不新增权限码**：教师填本人任务项（SELF）、管理员按数据范围审（`task:manage`/`task:review`）、超管全量——沿用 Phase 16 闭环。
 - 提醒/催办、工作台、通知、完成率全部复用，表单系统只是给任务项增加一种"填报载体"。
+
+## 7. 字段取值约束（Phase 230）
+
+用户口径（2026-11-20，贴表 7 硕士生导师填写区截图）：
+
+> 系统中这些内容都需要做限定不然容易填错
+
+截图现场：`出生年月` 一行 `1990-1-1`、一行 `1900000000`；`性别`/`职称`/`最后学历`/`起止时间`
+自由文本；表格里两个「序号」列，两行都填 1。
+
+**真源一份**：`backend/app/core/form_field_constraints.py`（播种 / 存量迁移 / 保存校验三方共用）。
+
+| 表头 | 约束 |
+|---|---|
+| 性别 | `select`：男 / 女 |
+| 最后学历 | `select`：博士 / 硕士 / 本科 / 大专 / 中专及以下 / 其他 |
+| 职称 | `select`：教授 / 副教授 / 讲师 / 助教 / 研究员 / 副研究员 / 助理研究员 / 高级实验师 / 实验师 / 其他 |
+| 是否主持 / 是否宣读 / 是否开出 | `select`：是 / 否 |
+| 出生年月 | `date`（ISO，`YYYY-MM-DD`） |
+| 起止时间 / 起止年月 | `text` + `options.pattern`：`2026-至今` / `2020-09 至 2024-06` / `2020-09`，月份卡 1-12 |
+| 毕业生数 / 容纳人数 / 应开数 / 开出数 / 学时数 / 授课学时 / 授课时数 / 接待学生数 | `number` |
+
+- **按 `label` 匹配，不按 `key`**：同一张表 v1 是 `col3`、v2 是 `gender`，表头才是业务语义。
+- 姓名、单位、出版社、`数量`、`分数` 一类**故意不限**——限错了比不限更糟。
+- 消费方三处：`scripts/seed_forms.py`（新库播种，`apply_to_table` 保留表 23/24 共用同一份定义）、
+  `scripts/constrain_form_fields.py`（存量库改字段定义 + 清旧值，默认 dry-run，`--apply` 写库、`--normalize` 归一并清空改不动的值）、
+  `app/services/form_service.py`（保存时按 `field_type` / `options.pattern` 硬校验，错误信息带写法提示）。
+- 前端：`FormRenderer` 已按 `field_type` 渲染 select / date / number；文本字段把 `options.pattern`
+  的写法提示挂成 `placeholder`（行表里没有地方放灰字提示）。**「序号」列不再进表格**——
+  自增行号列已经表达它，提交时按行号自动写进 `content`，PDF 的「序号」照样有值。
+- 验收：`scripts/_e2e_field_constraints.py`（8 步，越界值全 400、合法值 200）+
+  `tests/test_form_field_constraints.py`（纯函数 39 例）。
+

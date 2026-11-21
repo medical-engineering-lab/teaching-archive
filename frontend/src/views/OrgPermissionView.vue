@@ -18,6 +18,10 @@
  * 输入命中人员（姓名 / 用户名 / 工号）→ 切到「本教研室成员」，关键词透传给后端过滤
  * ```
  * 组织信息对**教研管理员**以只读层级呈现（学院 → 教研室 → 人员），不出现组织架构编辑板块。
+ *
+ * 2026-11-18（用户裁决）：**搜索功能仅超管可见** —— 统一搜索卡、人员列表关键字框、
+ * 组织架构关键字框一律以 `isSuperAdmin` 为判据（两个子视图收 `show-search` 属性），
+ * 其余角色只浏览不搜索；状态筛选 / 导出等入口不受影响。
  */
 import { computed, nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ElTree } from 'element-plus'
@@ -280,8 +284,9 @@ onBeforeUnmount(() => {
 
 <template>
   <div class="tams-page">
-    <!-- Phase 33：统一搜索（组织名称 / 编码 → 层级浏览；人员姓名 / 用户名 → 成员列表） -->
-    <el-card v-if="!isDepartmentOnly" shadow="never" class="tams-card search-bar">
+    <!-- Phase 33：统一搜索（组织名称 / 编码 → 层级浏览；人员姓名 / 用户名 → 成员列表）。
+         2026-11-18（用户裁决）：搜索功能仅超管可见 —— 其余角色只浏览不搜索，卡片整体不渲染。 -->
+    <el-card v-if="isSuperAdmin" shadow="never" class="tams-card search-bar">
       <el-input
         v-model="searchText"
         placeholder="搜索组织名称 / 组织编码 / 人员姓名 / 用户名"
@@ -294,7 +299,6 @@ onBeforeUnmount(() => {
           <el-button @click="onSearch">搜索</el-button>
         </template>
       </el-input>
-      <span v-if="isDepartment" class="tree-tip">教研管理员：只读浏览（学院 → 教研室 → 人员）</span>
     </el-card>
 
     <!--
@@ -316,7 +320,9 @@ onBeforeUnmount(() => {
           <template #header>
             <div class="tree-head">
               <span>组织树</span>
-              <span v-if="!canManageOrg" class="tree-tip">本人所属组织</span>
+              <!-- 2026-11-18：搜索卡收归超管后，教研只读提示随树卡保留（提示不是搜索，不陪葬）。 -->
+              <span v-if="isDepartment" class="tree-tip">教研管理员：只读浏览（学院 → 教研室 → 人员）</span>
+              <span v-else-if="!canManageOrg" class="tree-tip">本人所属组织</span>
             </div>
           </template>
           <el-tree
@@ -347,6 +353,7 @@ onBeforeUnmount(() => {
                   :initial-tab="'room'"
                   :college-id="selectedCollegeId"
                   :read-only-org="isDepartment"
+                  :show-search="isSuperAdmin"
                   @navigate="onOrgNavigate"
                   @changed="loadTree"
                 />
@@ -357,6 +364,7 @@ onBeforeUnmount(() => {
                   :college-id="selectedCollegeId"
                   :department-id="selectedDepartmentId"
                   :search-keyword="userKeyword"
+                  :show-search="isSuperAdmin"
                 />
               </el-tab-pane>
             </template>
@@ -367,6 +375,7 @@ onBeforeUnmount(() => {
                   :college-id="selectedCollegeId"
                   :department-id="selectedDepartmentId"
                   :search-keyword="userKeyword"
+                  :show-search="isSuperAdmin"
                 />
               </el-tab-pane>
               <el-tab-pane label="组织信息" name="org">
@@ -375,6 +384,7 @@ onBeforeUnmount(() => {
                   :initial-tab="'room'"
                   :college-id="selectedCollegeId"
                   :read-only-org="isDepartment"
+                  :show-search="isSuperAdmin"
                   @navigate="onOrgNavigate"
                   @changed="loadTree"
                 />

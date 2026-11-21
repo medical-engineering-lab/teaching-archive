@@ -138,7 +138,7 @@ describe('ProjectArchiveBoard 顶部两个选项', () => {
 
     const fs = await import('node:fs')
     const fileUrl = new URL('./ProjectArchiveBoard.vue', import.meta.url)
-    const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+    const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
     const raw = fs.readFileSync(filePath, 'utf-8')
     expect(raw).toContain('新增项目档案')
     expect(raw).not.toContain('档案栏目')

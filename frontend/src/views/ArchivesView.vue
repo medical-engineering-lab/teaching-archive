@@ -17,15 +17,19 @@ import {
   batchPurgeArchives,
   purgeArchive,
   exportArchives,
+  assignArchive,
+  batchAssignArchives,
   type ArchiveQuery,
   type ArchiveRow,
+  type ArchiveBatchAssignFailure,
   ARCHIVE_SOURCES,
-  archiveSourceLabel,
 } from '@/api/archives'
 import { listForms, type FormDef } from '@/api/forms'
+import { listAcademicYears, type AcademicYear } from '@/api/admin'
 import { fetchCategoryTree, type CategoryNode } from '@/api/business'
 import { listColleges, listRooms, type OrgNode } from '@/api/organization'
 import { saveBlob, fileNameFromHeader } from '@/utils/download'
+import { stripLedgerPrefix } from '@/utils/archiveName'
 import { natCompare, themeNoOf } from '@/utils/naturalSort'
 import {
   // Phase 130 §A5：带「修改中」标注的版本 —— 列表状态列显式显示「已归档 · 修改中」。
@@ -65,8 +69,12 @@ const router = useRouter()
 const route = useRoute()
 
 /**
- * Phase 35：教师「手动上传」入口 —— 菜单项 `/archives?manual=1` 与档案中心顶部按钮
+ * Phase 35：教师「手动上传」入口 —— 菜单项 `/archives?manual=1` 与 `TeacherArchiveTabs`
  * 都指向同一个「上传档案」弹窗（本文件根级唯一的那一个，教师 / 非教师共用）。
+ *
+ * Phase 228（2026-11-20）：**工具栏那个「上传档案」按钮已摘掉** —— 档案材料的上传
+ * 在「具体档案 → 材料清单」里按条目做，全局按钮会建出游离档案。弹窗本身保留，
+ * 因为上面两个入口还在。
  */
 
 const rows = ref<ArchiveRow[]>([])
@@ -76,6 +84,24 @@ const pageSize = ref(20)
 const categories = ref<CategoryNode[]>([])
 const colleges = ref<OrgNode[]>([])
 const allRooms = ref<OrgNode[]>([])
+
+/**
+ * Phase 216（用户 2026-11-18 反馈）：主栏下拉要能筛出**院系档案**。
+ *
+ * 用户原话：「下拉列表中应该包括院系档案，档案类型是一样的」——贴的是档案中心筛选栏
+ * 「教研室」下拉只剩三个教研室（计算机应用 / 信息系统 / 学生部门）的截图。
+ *
+ * 背景：院系级档案挂在学院层级（`archive.department_id === college_id`，
+ * 与 `ArchiveDetailDrawer` 的「院系级公共池」标记同一判据），而 `/rooms` 只返回 ROOM，
+ * 所以这 5 份在「教研室」下拉里**没有入口** —— 只有不选任何教研室时才混在列表里，
+ * 想单独看就得翻页找。它们与台账档案同类型、同状态机，理应能被同一个下拉收敛。
+ *
+ * 映射方式：后端 `department_id` 是**等值**匹配（`archive_repository.py:196`
+ * `Archive.department_id == department_id`），因此直接把学院 id 当选项值传过去，
+ * 命中数恰好是「该院系的院系级档案」，不会把下属教研室的档案带出来。
+ * 候选来源 `colleges`（`/colleges` 已按数据范围收窄：学院管理员只有本院，超管全部）。
+ */
+const collegeArchiveOptions = computed(() => colleges.value)
 
 /**
  * Phase 31：档案状态收口——只有 草稿 / 审核中 / 已归档 / 已撤销，
@@ -92,7 +118,59 @@ const allRooms = ref<OrgNode[]>([])
  * （Phase 66 起列表页与详情页共用同一份，不再各写一套）。
  */
 
-const filters = reactive<ArchiveQuery>({ keyword: '', category_id: undefined, year: undefined })
+// 2026-11-18：`category_id` 随「栏目」下拉一起下线（主筛选栏改为按教研室检索），
+// 查询体不再收栏目条件 —— 别在这里把它加回来，栏目口径要看板 / 统计页各自现算。
+const filters = reactive<ArchiveQuery>({ keyword: '', year: undefined })
+
+/**
+ * Phase 228（2026-11-20 用户口径）：**档案分学年，默认只看当前学年**。
+ *
+ * 用户原话：「档案分年，默认只显示当前一年的档案不显示所有档案」——之前 `year` 初值是
+ * `undefined`，一进档案中心就是把 2025/2026/2027 全混在一起（实测 569 条），
+ * 老师看到的是别人学年的活。
+ *
+ * 口径来源是 `academic_year.is_current`（配置中心里"当前学年"唯一种标记），
+ * 读不到时才按日期兜底（9 月及以后算本年起，否则上一年），避免接口失败导致列表变空。
+ */
+const academicYears = ref<AcademicYear[]>([])
+const currentYear = ref<number | null>(null)
+
+/** 学年下拉选项：优先用学年表；表空则用「当前年 ±1」兜底，保证选项不为空。 */
+const yearOptions = computed(() => {
+  if (academicYears.value.length) {
+    return academicYears.value.map((item) => ({
+      value: item.start_year,
+      label: item.label || `${item.start_year}-${item.start_year + 1}`,
+    }))
+  }
+  const base = currentYear.value ?? new Date().getFullYear()
+  return [base + 1, base, base - 1].map((value) => ({
+    value,
+    label: `${value}-${value + 1}`,
+  }))
+})
+
+/** 按日期兜底的当前学年起始年（学年 9 月开学）。 */
+function fallbackAcademicYear(): number {
+  const now = new Date()
+  return now.getMonth() + 1 >= 9 ? now.getFullYear() : now.getFullYear() - 1
+}
+
+/**
+ * 取「当前学年」并把它设为列表默认筛选。
+ *
+ * 只做一次（挂载时）；用户后面手动切学年 / 清空看全部，都尊重用户选择，不再改回去。
+ */
+async function initAcademicYears(): Promise<void> {
+  try {
+    academicYears.value = await listAcademicYears()
+  } catch {
+    academicYears.value = []
+  }
+  const marked = academicYears.value.find((item) => item.is_current)
+  currentYear.value = marked ? marked.start_year : fallbackAcademicYear()
+  filters.year = currentYear.value
+}
 
 /**
  * 高级搜索：后端已支持但未在主筛选区暴露的条件。
@@ -113,15 +191,43 @@ const filters = reactive<ArchiveQuery>({ keyword: '', category_id: undefined, ye
  *
  * `include_deleted` 保留字段但按角色控可见：教研室不给（后端对它本来就 403）。
  */
+/**
+ * 2026-11-17：**默认状态筛选 = 全部**（不传 `status`），所有角色一致。
+ *
+ * ```text
+ * 数据范围      默认 status   列表看到的东西
+ * -----------  ------------  --------------------------------------------
+ * 任何角色      （不传）      该范围下的全部：草稿 / 审核中 / 已归档 + 院系级未分配
+ * ```
+ *
+ * 两次踩过的坑，都在「默认收在已归档」上：
+ *
+ * 1. **教研室主任**问「本教研室有多少份档案」—— 原来的默认带着 `archived`，
+ *    草稿与审核中全被藏掉，列表数字（本室 54）与他实际持有量（66）对不上，
+ *    也没法从列表里发现「本室还有人没提交」，于是他会以为系统丢档案。
+ * 2. **全库整体退回草稿之后**（演示重置 / 批量重新提交），`archived` 一条都匹配不上，
+ *    管理员进档案中心看到的是空列表 —— 看着像功能坏了，其实是被默认筛选挡住。
+ *
+ * 想只看归档，状态筛选里选「已归档」即可；默认值只负责「不藏东西」。
+ */
+function defaultStatusFilter(): string {
+  return ''
+}
+
 const advanced = reactive({
   college_id: undefined as number | undefined,
   department_id: undefined as number | undefined,
   responsible_user_id: undefined as number | undefined,
-  status: 'archived',
+  status: defaultStatusFilter(),
   source: '',
   archive_type: '',
   include_deleted: false,
 })
+
+/**
+ * 默认值与数据范围无关（恒为「全部」），所以不再需要跟着 `dataScope` 重算 ——
+ * 原来那段 watch 在「按范围分流」时是为了兜住「先挂载、后拿 /auth/me」的顺序问题。
+ */
 const advancedOpen = ref(false)
 
 /**
@@ -149,10 +255,12 @@ const canFilterDepartment = computed(
  * Phase 164：**筛选选项**按角色算一份，模板只读它 —— 不在模板里散写 `v-if`。
  *
  * 顺序即渲染顺序（与 §1 角色矩阵一致）；`showAdvanced` 为 false 时连入口都不给。
+ * 2026-11-18：`department` 一项**渲染在主筛选栏**（顶替下线的「栏目」，见 phase214），
+ * 仍吃本注册表的角色判据 —— 判据只有一处，别在模板里另写 `canFilterDepartment`。
  */
 const advancedFields = computed(() => [
   { key: 'college', label: '学院', visible: canFilterCollege.value },
-  { key: 'department', label: '教研室', visible: canFilterDepartment.value },
+  { key: 'department', label: '归属', visible: canFilterDepartment.value },
   { key: 'responsible', label: '负责人', visible: true },
   { key: 'status', label: '状态', visible: true },
   { key: 'archive_type', label: '档案类型', visible: true },
@@ -223,17 +331,33 @@ watch(
 
 function resetFilters(): void {
   filters.keyword = ''
-  filters.category_id = undefined
-  filters.year = undefined
+  // Phase 228：重置回到「默认口径」= 当前学年，而不是全部学年混在一起
+  filters.year = currentYear.value ?? undefined
   Object.assign(advanced, {
     college_id: undefined,
     department_id: undefined,
     responsible_user_id: undefined,
-    status: 'archived',
+    // 2026-11-17：与 `advanced` 的初始值同源，避免「重置」把教研室主任又按回已归档
+    status: defaultStatusFilter(),
     source: '',
     archive_type: '',
     include_deleted: false,
   })
+  // 复位后列表跟着回全量（与教研室下拉 @change 同一语义，否则只清表单不换列表）
+  page.value = 1
+  void load()
+}
+
+/**
+ * 2026-11-18（用户反馈 phase214）：主栏「教研室」选完列表要**跟着切** ——
+ * 之前只改值不拉数，得再点一次「查询」，演示连切教研室时很别扭。
+ * 选中 / 清空都立即回第 1 页重拉；`await nextTick()` 等「组织变 → 清负责人」
+ * 的级联 watch 先落地，否则查询体里可能还挂着上一个教研室的负责人（恒查空）。
+ */
+async function onRoomFilterChange(): Promise<void> {
+  page.value = 1
+  await nextTick()
+  void load()
 }
 
 /**
@@ -248,15 +372,19 @@ function resetFilters(): void {
  * - `status='deleted'`：同样不传，避免教研直连 403。
  */
 function currentQuery(): ArchiveQuery {
+  // 2026-11-17：`advanced.status` 里的 `unassigned` 是**分配状态**伪值，落到
+  // `assign_status` 参数上，且**不**再传 `status` —— 池里的档案可能处于任何归档状态。
+  const poolOnly = advanced.status === 'unassigned'
   return {
     keyword: filters.keyword || undefined,
-    category_id: filters.category_id || undefined,
     year: filters.year || undefined,
     college_id: canFilterCollege.value ? advanced.college_id : undefined,
     department_id: canFilterDepartment.value ? advanced.department_id : undefined,
     responsible_user_id: advanced.responsible_user_id,
-    status:
-      advanced.status === 'deleted' && !canSeeDeleted.value
+    assign_status: poolOnly ? 'unassigned' : undefined,
+    status: poolOnly
+      ? undefined
+      : advanced.status === 'deleted' && !canSeeDeleted.value
         ? undefined
         : advanced.status || undefined,
     archive_type: advanced.archive_type || undefined,
@@ -327,6 +455,41 @@ async function load(options?: { keepLoading?: boolean }): Promise<void> {
 /** 首次加载中才盖遮罩（后台刷新保留旧数据，不闪空态）。 */
 const loading = listQuery.loading
 
+/* ------------------- 院系级公共池提示条（2026-11-17） ------------------- */
+/**
+ * 院系级「未分配」档案（`assign_status=unassigned`）挂在学院层级，教研室主任
+ * 在列表里能**只读**看到它们（`unassigned_pool` 子句），但界面上不带任何标记 ——
+ * 混在 60 多行里分不出来，公共池等于不存在。
+ *
+ * 所以只对**教研室范围**多发一次 `page_size=1` 的轻量计数，列表上方给一条可点的提示：
+ * 「本院有 N 份未分配档案 → 只看未分配」。N=0 时整条不渲染，不占版面。
+ *
+ * 2026-11-17 补充：教研室主任的默认筛选已从「已归档」放开到「全部」，池里的件
+ * 默认就在列表里；提示条的作用从「让你看得见」变成「让你分得清 + 一键筛出来认领」。
+ */
+const poolCount = ref(0)
+
+async function refreshPoolCount(): Promise<void> {
+  if (authStore.dataScope !== 'DEPARTMENT') {
+    poolCount.value = 0
+    return
+  }
+  try {
+    const payload = await searchArchives({ assign_status: 'unassigned', page: 1, page_size: 1 })
+    poolCount.value = payload.total ?? 0
+  } catch {
+    // 提示条是锦上添花：接口失败就当没有，不打扰用户
+    poolCount.value = 0
+  }
+}
+
+/** 点提示条 → 状态筛选切到「未分配（待认领）」，与高级搜索里的选项是同一个值。 */
+function showPoolOnly(): void {
+  advanced.status = 'unassigned'
+  page.value = 1
+  void load({ keepLoading: true })
+}
+
 // Phase 35：/archives?manual=1（教师菜单「手动上传」）进入即开弹窗，随后清掉 query 避免重复弹窗
 watch(
   () => route.query.manual,
@@ -386,6 +549,8 @@ async function refreshList(): Promise<void> {
     page.value = fallback
     await load({ keepLoading: true })
   }
+  // 认领 / 重新打开都会改变公共池规模，提示条跟着动
+  void refreshPoolCount()
 }
 
 /**
@@ -470,10 +635,14 @@ onMounted(async () => {
   }
   // 列表查询在 setup 已注册（订阅已建立），这里才发首屏请求 —— 顺序不能反
   listQuery.activate()
+  // Phase 228：先定「当前学年」再发首屏请求，否则会先闪一下全部学年的数据
+  await initAcademicYears()
   // Phase 141 收口：管理端也清一次**自己建的**残留手工草稿 ——
   // 管理员代教师建档时 `uploader_id = 管理员`，教师端的清理（`uploader_id = 本人`）清不到它；
   // 又没有夜间兜底，所以管理端挂载时补一刀（失败静默，不打扰）。
   await load()
+  // 2026-11-17：教研室主任额外探一次院系级公共池（默认已是「全部」，这次计数用于提示条与一键筛出）
+  void refreshPoolCount()
   if (queryArchiveId) void openDetailById(queryArchiveId, queryTab)
   try {
     categories.value = await fetchCategoryTree()
@@ -796,8 +965,11 @@ const detailInitialTab = ref<ArchiveTabKey | undefined>(undefined)
 const drawerRef = ref<InstanceType<typeof ArchiveDetailDrawer> | null>(null)
 
 /**
- * 打开列表卡片的详情（Phase 152：卡片空白区 = 唯一入口，不再有「详情」按钮 /
- * 单条下载 / 单条删除按钮 —— 那些都进了详情）。
+ * 打开列表卡片的详情（Phase 152：卡片空白区 = 唯一入口；Phase 235 起**已停用**）。
+ *
+ * 保留函数与模板上的 `@open` 挂钩，但卡片传 `clickable=false` → 组件不派发 `open`，
+ * 本页任何点击都不会走到这里。真正的详情入口只剩 `openDetailById()`
+ * （`?archive_id=` 深链、通知、手动上传建档成功、教师端材料列跳页签）。
  */
 function openDetail(row: ArchiveRow): void {
   // 从列表打开也要把 archive_id 写进地址栏：否则填报页按浏览器后退时，
@@ -880,9 +1052,19 @@ function canPurgeDeleted(row: ArchiveRow): boolean {
   return Boolean(row.deleted_at && row.can_purge)
 }
 
-/** 只有至少支持一种批量动作的行才显示复选框。 */
+/**
+ * 只有至少支持一种批量动作的行才显示复选框。
+ *
+ * Phase 227：`canAssignRow` 也算一种批量动作 —— 否则「草稿态、只能分配」的行
+ * 复选框是灰的，用户没法勾选后一次性分给同一位老师（一学年 81 项逐条点太慢）。
+ */
 function selectableForBatch(row: ArchiveRow): boolean {
-  return Boolean(row.can_download) || canDeleteArchived(row) || canPurgeDeleted(row)
+  return (
+    Boolean(row.can_download) ||
+    canAssignRow(row) ||
+    canDeleteArchived(row) ||
+    canPurgeDeleted(row)
+  )
 }
 
 /** 与后端 `_delete_checker` + `can_delete_archived_archive()` 同口径。 */
@@ -1096,16 +1278,181 @@ function archiveTypeTag(type: string | null | undefined): string {
   return 'info'
 }
 
-/** 卡片第二行：编号 · 栏目 · 负责人 · 学年 · 来源。 */
+/**
+ * 卡片第二行：编号 + 负责人。
+ *
+ * 2026-11-18（用户裁决「只显示编号 档案名称」）：栏目 / 学年 / 来源全部下线 ——
+ * 卡片正文只承担「这是什么档案」，其余属性点开详情抽屉「概览」页签看。
+ *
+ * **2026-11-19 修订（Phase 226，用户新流程）**：把「负责人」加回来，且只加这一项。
+ * 理由：用户明确了「教研室主任在档案中心把档案**逐项分配给不同老师**」这条主线 ——
+ * 主任必须在列表上一眼看出「哪几项还没人做、谁手上已经压了几项」，
+ * 否则每分配一项都要点进详情确认，81 项要点 81 次。仍不做属性表横排复刻：
+ * 不加学年 / 来源 / 截止，只加这一格。
+ */
 function archiveCardMeta(row: ArchiveRow): string[] {
-  return [
-    `编号：${row.archive_no ?? '—'}`,
-    `栏目：${row.category_name ?? '—'}`,
-    `负责人：${row.responsible_name ?? '—'}`,
-    `${row.year}`,
-    `来源：${archiveSourceLabel(row.source)}`,
-  ]
+  const owner = row.responsible_name ?? '未指定'
+  return [`编号：${row.archive_no ?? '—'}`, `负责人：${owner}`]
 }
+
+/**
+ * Phase 226：该行能不能「分配」。
+ *
+ * 与后端 `archive_service.reassign_responsible` 的闸门**同一份口径**（后端仍会终判）：
+ * - 教师不分配（元数据属管理动作，教师对自己负责的档也只读）；
+ * - 已软删 / 已作废 / 审核中不给分配（改负责人会让审核对象漂移）；
+ * - 院系未分配池（`assign_status=unassigned`）先认领到本室再分配。
+ */
+function canAssignRow(row: ArchiveRow): boolean {
+  if (isTeacher.value) return false
+  if (!authStore.hasPermission('archive:update')) return false
+  if (row.deleted_at) return false
+  if (row.assign_status === 'unassigned') return false
+  if (row.status === 'void' || row.status === 'submitted' || row.status === 'reviewing') return false
+  return true
+}
+
+/**
+ * 分配弹窗状态（单条 + 批量共用一套弹窗）。
+ *
+ * Phase 227：一学年 81 项，「整套材料换一个人」很常见，逐条点 81 次弹窗是纯损耗，
+ * 所以加「勾选多条 → 一次分给同一位老师」。两条路走**同一个弹窗、同一个提交函数**，
+ * 差别只在 `assignBatchRows` 是否为空 —— 避免两套表单各自长歪。
+ */
+const assignVisible = ref(false)
+const assignSaving = ref(false)
+const assignRow = ref<ArchiveRow | null>(null)
+const assignBatchRows = ref<ArchiveRow[]>([])
+const assignTargetId = ref<number | null>(null)
+/** 批量分配里没分出去的条目（原因逐条回显在弹窗里，不吞掉）。 */
+const assignFailures = ref<ArchiveBatchAssignFailure[]>([])
+
+const assignIsBatch = computed(() => assignBatchRows.value.length > 0)
+
+/** 选中的行里「当前真能分配」的那部分（审核中 / 已撤销 / 未认领的会被排除）。 */
+const assignableSelection = computed(() => selection.value.filter(canAssignRow))
+
+/** 教师不分派；其余看 `archive:update`（与 `canAssignRow` 第一道闸同口径）。 */
+const canBatchAssign = computed(
+  () => !isTeacher.value && authStore.hasPermission('archive:update'),
+)
+
+function resetAssignState(): void {
+  assignRow.value = null
+  assignBatchRows.value = []
+  assignTargetId.value = null
+  assignFailures.value = []
+}
+
+/**
+ * 批量分配的候选人收窄范围：勾选的行**同属一个教研室**时按教研室收窄，
+ * 只同一个学院时按学院收窄，跨院则不限（后端逐条 `_validate_responsible` 终判）。
+ */
+const assignScope = computed(() => {
+  const rows = assignIsBatch.value
+    ? assignBatchRows.value
+    : assignRow.value
+      ? [assignRow.value]
+      : []
+  const deptIds = new Set(rows.map((item) => item.department_id ?? null))
+  const collegeIds = new Set(rows.map((item) => item.college_id ?? null))
+  return {
+    departmentId: deptIds.size === 1 ? ([...deptIds][0] ?? null) : null,
+    collegeId: collegeIds.size === 1 ? ([...collegeIds][0] ?? null) : null,
+  }
+})
+
+/** 批量弹窗里那行「先看清楚要分哪些」的摘要（最多列 3 个名字，其余折成「等 N 项」）。 */
+const assignBatchSummary = computed(() => {
+  const names = assignBatchRows.value.map((item) => stripLedgerPrefix(item.name))
+  if (!names.length) return ''
+  const head = names.slice(0, 3).join('、')
+  return names.length > 3 ? `${head} 等 ${names.length} 项` : head
+})
+
+function openAssign(row: ArchiveRow): void {
+  if (!canAssignRow(row)) {
+    ElMessage.warning('该档案当前不可分配（审核中 / 已撤销 / 未认领 / 无权限）')
+    return
+  }
+  resetAssignState()
+  assignRow.value = row
+  assignTargetId.value = row.responsible_user_id ?? null
+  assignVisible.value = true
+}
+
+/** 工具栏「批量分配」：把勾选里能分配的行一次性分给同一位老师。 */
+function openBatchAssign(): void {
+  const rows = assignableSelection.value
+  if (!rows.length) {
+    ElMessage.warning('请先勾选可分配的档案（审核中 / 已撤销 / 未认领的不参与分配）')
+    return
+  }
+  resetAssignState()
+  assignBatchRows.value = rows
+  assignVisible.value = true
+}
+
+async function submitAssign(): Promise<void> {
+  const target = assignTargetId.value
+  if (!target) {
+    ElMessage.warning('请选择负责人')
+    return
+  }
+  assignSaving.value = true
+  try {
+    if (assignIsBatch.value) {
+      await submitBatchAssign(target)
+      return
+    }
+    const row = assignRow.value
+    if (!row) return
+    if (target === row.responsible_user_id) {
+      assignVisible.value = false
+      return
+    }
+    await assignArchive(row.id, target)
+    ElMessage.success('已分配')
+    assignVisible.value = false
+    await load()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '分配失败')
+  } finally {
+    assignSaving.value = false
+  }
+}
+
+/**
+ * 批量分配提交：后端逐条尽力而为，这里按结果分三种收尾 ——
+ * 全成 → 关窗；部分失败 → **不关窗**，把失败原因列在弹窗里（关掉就不知道哪几条没分）；
+ * 全是「本来就是这个人」→ 提示后关窗（幂等，不是错误）。
+ */
+async function submitBatchAssign(target: number): Promise<void> {
+  const rows = assignBatchRows.value
+  const result = await batchAssignArchives(
+    rows.map((item) => item.id),
+    target,
+  )
+  const doneIds = new Set(result.assigned)
+  if (result.assigned.length) {
+    const tail = result.skipped.length ? `，另有 ${result.skipped.length} 项本来就是这位老师` : ''
+    ElMessage.success(`已分配 ${result.assigned.length} 项${tail}`)
+    // 分成功的行从勾选里摘掉，剩下的失败项还能接着改选
+    selection.value = selection.value.filter((item) => !doneIds.has(item.id))
+  } else if (!result.failed.length) {
+    ElMessage.info('所选档案的负责人本来就是这位老师，无需重复分配')
+  }
+  assignFailures.value = result.failed
+  if (result.failed.length) {
+    assignBatchRows.value = rows.filter((item) => !doneIds.has(item.id))
+    await load()
+    return
+  }
+  assignVisible.value = false
+  selection.value = []
+  await load()
+}
+
 
 /** 单条删除：只允许删除已归档档案，软删除后可在“含已删除”中恢复。 */
 async function onDelete(row: ArchiveRow): Promise<boolean> {
@@ -1138,6 +1485,7 @@ async function onRestoreRow(row: ArchiveRow): Promise<boolean> {
 function hasRowAction(row: ArchiveRow): boolean {
   return Boolean(
     row.can_download ||
+      canAssignRow(row) ||
       canDeleteArchived(row) ||
       canPurgeDeleted(row) ||
       (row.deleted_at && authStore.hasPermission('archive:restore')),
@@ -1159,7 +1507,7 @@ function rowActionHint(row: ArchiveRow): string {
  * Phase 152 曾把「下载整档 / 删除 / 恢复 / 永久删除」全部收进详情抽屉顶部；
  * 现在改为卡片右侧直接给按钮 —— 列表上点一下就能下载 / 删除，不必先进详情。
  * `ArchiveCompactRow` 的操作区已经 `stopPropagation`，点按钮**不会**打开详情；
- * 点卡片空白区仍然进详情（两条路径互不干扰）。
+ * Phase 235 起本页卡片 `clickable=false`，**整行都不进详情**（点空白区也没反应）。
  *
  * 只做分发，不改各动作的执行体（`onDownload` / `onDelete` / `onRestoreRow` /
  * `onPurgeRow` 原样复用，下载与删除内部走 `utils/archive*` 共用工具）。
@@ -1167,6 +1515,10 @@ function rowActionHint(row: ArchiveRow): string {
 async function onRowAction(row: ArchiveRow, key: string): Promise<void> {
   if (key === 'download') {
     await onDownload(row)
+    return
+  }
+  if (key === 'assign') {
+    openAssign(row)
     return
   }
   if (key === 'delete') {
@@ -1220,21 +1572,57 @@ async function onExport(): Promise<void> {
         <el-form-item label="关键字">
           <el-input v-model="filters.keyword" placeholder="名称或编号" clearable style="width: 180px" />
         </el-form-item>
-        <el-form-item label="栏目">
-          <el-tree-select
-            v-model="filters.category_id"
-            :data="categories"
-            :props="{ label: 'name', children: 'children' }"
-            value-key="id"
-            node-key="id"
-            check-strictly
+        <!--
+          2026-11-18（phase214）：「栏目」树下拉换成「教研室」检索 ——
+          卡片只留编号后（Phase 211），同栏目四份台账同名，唯一好用的收敛入口就是按教研室筛；
+          栏目树没人用，直接让位。绑 `advanced.department_id`（负责人级联判据不换源），
+          可见性走 `showField('department')`（超管 + 学院；教研室主任的组织是登录态固定的，Phase 189）。
+          Phase 216：下拉补「院系档案」一组（值 = 学院 id）—— 院系级档案 `department_id === college_id`，
+          `/rooms` 不返回 COLLEGE，不给这一组它们就无入口。两组都是 `advanced.department_id`，仍是**同一处绑定**。
+          Phase 217：既然这一格同时能筛院系与教研室，字段名不能再叫「教研室」（用户 2026-11-18
+          第二次反馈后改名「归属」）；placeholder 同步成「全部归属」，否则院系档案组挂在
+          「全部教研室」下面自相矛盾。
+        -->
+        <el-form-item v-if="showField('department')" label="归属">
+          <el-select
+            v-model="advanced.department_id"
             clearable
-            placeholder="全部栏目"
-            style="width: 220px"
-          />
+            placeholder="全部归属"
+            style="width: 180px"
+            @change="onRoomFilterChange"
+          >
+            <!-- Phase 216：院系档案（archive.department_id === college_id）原本无筛选入口，补一组 -->
+            <el-option-group v-if="collegeArchiveOptions.length" label="院系档案">
+              <el-option
+                v-for="item in collegeArchiveOptions"
+                :key="`college-${item.id}`"
+                :label="item.name"
+                :value="item.id"
+              />
+            </el-option-group>
+            <el-option-group label="教研室">
+              <el-option v-for="item in allRooms" :key="item.id" :label="item.name" :value="item.id" />
+            </el-option-group>
+          </el-select>
         </el-form-item>
         <el-form-item label="学年">
-          <el-input-number v-model="filters.year" :min="2000" :max="2100" controls-position="right" />
+          <!--
+            Phase 228：默认当前学年（`academic_year.is_current`），清空 = 看全部学年。
+            用下拉而不是数字框：档案是按学年起始年存的，让用户背 2026 代表 2026-2027 不现实。
+          -->
+          <el-select
+            v-model="filters.year"
+            clearable
+            placeholder="全部学年"
+            style="width: 150px"
+          >
+            <el-option
+              v-for="item in yearOptions"
+              :key="item.value"
+              :label="item.label"
+              :value="item.value"
+            />
+          </el-select>
         </el-form-item>
         <el-form-item>
           <el-button type="primary" @click="load()">查询</el-button>
@@ -1243,6 +1631,19 @@ async function onExport(): Promise<void> {
             {{ advancedOpen ? '收起高级' : '高级搜索' }}
           </el-button>
           <el-button @click="onExport">导出</el-button>
+          <!--
+            Phase 227（2026-11-19 用户口径）：勾选多条 → 一次分给同一位老师。
+            计数用 `assignableSelection` 而不是 `selection`：勾了审核中的行不该算进「能分几项」。
+          -->
+          <el-button
+            v-if="canBatchAssign"
+            type="primary"
+            plain
+            :disabled="!assignableSelection.length"
+            @click="openBatchAssign"
+          >
+            批量分配{{ assignableSelection.length ? `（${assignableSelection.length}）` : '' }}
+          </el-button>
           <el-button :disabled="!selection.length" @click="onBatchDownload">
             批量下载{{ selection.length ? `（${selection.length}）` : '' }}
           </el-button>
@@ -1264,9 +1665,14 @@ async function onExport(): Promise<void> {
           >
             批量永久删除{{ selection.length ? `（${selection.length}）` : '' }}
           </el-button>
-          <el-button v-if="authStore.hasPermission('archive:create')" type="success" @click="openUpload">
-            上传档案
-          </el-button>
+          <!--
+            Phase 228（2026-11-20 用户口径）：**去掉「上传档案」按钮**。
+            用户原话：「那个功能是在具体档案中实现的」—— 档案材料的上传入口在
+            「档案详情 → 材料清单」里按条目做，工具栏再放一个全局「上传档案」
+            会绕开条目/学年/栏目归属，建出游离档案。
+            `openUpload()` 仍保留：教师菜单 `/archives?manual=1` 与
+            `TeacherArchiveTabs` 的「上传」入口还在用它，这次只摘工具栏按钮。
+          -->
         </el-form-item>
       </el-form>
 
@@ -1282,11 +1688,7 @@ async function onExport(): Promise<void> {
               <el-option v-for="item in colleges" :key="item.id" :label="item.name" :value="item.id" />
             </el-select>
           </el-form-item>
-          <el-form-item v-if="showField('department')" label="教研室">
-            <el-select v-model="advanced.department_id" clearable style="width: 150px">
-              <el-option v-for="item in allRooms" :key="item.id" :label="item.name" :value="item.id" />
-            </el-select>
-          </el-form-item>
+          <!-- 2026-11-18：教研室下拉已上移到主筛选栏（顶替「栏目」）—— 这里不再放第二套组织下拉（phase214 / Phase 145 §0） -->
           <el-form-item label="负责人">
             <!--
               Phase 144：随「学院 / 教研室」筛选收窄候选（不传 org ⇒ 全学院平铺）。
@@ -1305,7 +1707,7 @@ async function onExport(): Promise<void> {
             />
           </el-form-item>
           <el-form-item label="状态">
-            <el-select v-model="advanced.status" clearable style="width: 140px">
+            <el-select v-model="advanced.status" clearable placeholder="全部" style="width: 140px">
               <!--
                 Phase 31：archive.status 可流转状态只有 5 个；
                 Phase 37：「未归档」仍是派生口径（draft+submitted+rejected），
@@ -1322,6 +1724,12 @@ async function onExport(): Promise<void> {
                 展示「已退回」。退回后的档案按实际落点显示草稿或已归档。
               -->
               <el-option label="已归档" value="archived" />
+              <!--
+                2026-11-17：分配状态与归档状态**正交**。这个选项落到 `assign_status=unassigned`
+                （院系级公共池），**不**同时传 `status` —— 池里的档案可能处于任何归档状态，
+                教研室主任要看到的是「还没归属教研室」这一整个集合。
+              -->
+              <el-option label="未分配（待认领）" value="unassigned" />
               <el-option v-if="canSeeDeleted" label="已删除" value="deleted" />
             </el-select>
           </el-form-item>
@@ -1352,7 +1760,31 @@ async function onExport(): Promise<void> {
         </el-form>
       </el-card>
 
+      <!--
+        2026-11-17：院系级公共池提示条 —— 只对教研室主任出现（`refreshPoolCount` 里判范围）。
+        默认视图是「本室 · 已归档」，池里那几份够不到；这里给一个一键切筛选的入口。
+      -->
+      <el-alert
+        v-if="poolCount > 0 && advanced.status !== 'unassigned'"
+        class="pool-alert"
+        type="warning"
+        :closable="false"
+        show-icon
+        :title="`本院有 ${poolCount} 份「未分配」档案挂在学院层级，可认领到本教研室`"
+      >
+        <el-button link type="primary" @click="showPoolOnly">只看未分配</el-button>
+      </el-alert>
+
       <!-- Phase 152：宽表 → 统一卡片行；批量选择留在左侧复选框，单条档案操作进详情 -->
+      <!--
+        Phase 235（2026-11-20 用户裁决）：**档案中心列表整行不可点开** ——
+        「取消档案标题的连接」。卡片只是分配人员的载体：勾选、分配、下载、删除都走
+        显式控件；不再有「点空白区进详情」这条隐式入口（`clickable=false` 会同时去掉
+        `cursor:pointer`、hover 底色、`role=button`、`tabindex` 与 Enter/Space 响应）。
+        `@open` 保留为空挂钩：`clickable=false` 时组件根本不派发 `open`，
+        万一以后要放开，只改 `:clickable` 一处即可（详情能力仍由 `?archive_id=` 深链 /
+        项目中心「我维护的档案」/ 教师端承载，本页不需要它）。
+      -->
       <div class="list-head">
         <el-checkbox
           :model-value="allSelected"
@@ -1375,9 +1807,14 @@ async function onExport(): Promise<void> {
           :type-label="archiveTypeText(row.archive_type)"
           :type-tag="archiveTypeTag(row.archive_type)"
           :name="row.name"
-          :status-text="statusText(row.status, row.review_kind)"
-          :status-tag="statusTag(row.status, row.review_kind)"
+          :status-text="
+            row.assign_status === 'unassigned' ? '未分配' : statusText(row.status, row.review_kind)
+          "
+          :status-tag="
+            row.assign_status === 'unassigned' ? 'warning' : statusTag(row.status, row.review_kind)
+          "
           :meta-items="archiveCardMeta(row)"
+          :clickable="false"
           @select="toggleSelect(row, $event)"
           @open="openDetail(row)"
           @action="onRowAction(row, $event)"
@@ -1391,6 +1828,17 @@ async function onExport(): Promise<void> {
             撤销统一回项目配置或维护配置。
           -->
           <template #actions>
+            <!-- Phase 226：逐项分配 —— 排在下载之前，因为它是本页最高频的日常动作 -->
+            <el-button
+              v-if="canAssignRow(row)"
+              link
+              size="small"
+              type="primary"
+              data-action="assign"
+            >
+              分配
+            </el-button>
+
             <el-button
               v-if="row.can_download"
               link
@@ -1657,16 +2105,100 @@ async function onExport(): Promise<void> {
       </template>
     </AppFormDialog>
 
+    <!--
+      Phase 226 / 227：分配 —— 只换负责人。单条（行内「分配」）与批量（勾选后工具栏
+      「批量分配」）**共用这一个弹窗**，差别只在 `assignBatchRows` 是否为空。
+      候选人按档案所在教研室收窄（后端 `_validate_responsible` 同样只认本室），
+      弹窗里直接显示「当前负责人 → 新负责人」，避免误操作。
+    -->
+    <AppFormDialog
+      v-model="assignVisible"
+      :title="assignIsBatch ? '批量分配负责人' : '分配负责人'"
+      width="460px"
+      @closed="resetAssignState"
+    >
+      <div v-if="assignIsBatch" class="assign-panel">
+        <p class="assign-panel__name">已勾选 {{ assignBatchRows.length }} 项</p>
+        <p class="assign-panel__current assign-panel__current--wrap">
+          {{ assignBatchSummary }}
+        </p>
+        <p v-if="assignBatchRows.length < selection.length" class="assign-panel__current">
+          另有 {{ selection.length - assignBatchRows.length }}
+          项当前不可分配（审核中 / 已撤销 / 未认领），已排除
+        </p>
+        <el-form label-width="80px">
+          <el-form-item label="分配给">
+            <UserSelect
+              v-model="assignTargetId"
+              :department-id="assignScope.departmentId"
+              :college-id="assignScope.collegeId"
+              placeholder="搜索老师并选择（一次分给同一个人）"
+              style="width: 100%"
+            />
+          </el-form-item>
+        </el-form>
+        <p class="assign-panel__hint">
+          勾选项会一次性改到这位老师名下；审核中 / 已撤销 / 未认领的会自动跳过，
+          跳过原因会列在下边。
+        </p>
+      </div>
+      <div v-else-if="assignRow" class="assign-panel">
+        <p class="assign-panel__name">{{ stripLedgerPrefix(assignRow.name) }}</p>
+        <p class="assign-panel__current">
+          当前负责人：{{ assignRow.responsible_name ?? '未指定' }}
+        </p>
+        <el-form label-width="80px">
+          <el-form-item label="分配给">
+            <UserSelect
+              v-model="assignTargetId"
+              :department-id="assignScope.departmentId"
+              :college-id="assignScope.collegeId"
+              placeholder="搜索本室老师并选择"
+              style="width: 100%"
+            />
+          </el-form-item>
+        </el-form>
+        <p class="assign-panel__hint">
+          分配只改负责人，不产生版本、不影响审核状态；对方登录后在「档案中心」即可看到这项任务。
+        </p>
+      </div>
+
+      <!-- 批量没能分出去的条目：逐条给原因，关掉弹窗就看不到了，所以就地列表 -->
+      <div v-if="assignFailures.length" class="assign-panel__fails">
+        <p class="assign-panel__fails-title">
+          以下 {{ assignFailures.length }} 项未分配
+        </p>
+        <ul>
+          <li v-for="item in assignFailures" :key="item.archive_id">
+            {{ item.name ? stripLedgerPrefix(item.name) : `#${item.archive_id}` }} —— {{ item.reason }}
+          </li>
+        </ul>
+      </div>
+
+      <template #footer>
+        <el-button @click="assignVisible = false">取消</el-button>
+        <el-button type="primary" :loading="assignSaving" @click="submitAssign()">
+          {{ assignIsBatch ? `确认分配${assignBatchRows.length ? `（${assignBatchRows.length}）` : ''}` : '确认分配' }}
+        </el-button>
+      </template>
+    </AppFormDialog>
+
     <!-- 详情 -->
   <!--
     Phase 66：详情页 = 独立页壳（顶部主操作 + 页签）；本视图只做列表。
     Phase 168：抽屉**不再接收任何档案级操作**（下载 / 删除 / 恢复 / 永久删除已回卡片）。
+    Phase 234（2026-11-20 用户裁决）：**档案中心 = 分配人员的地方，不是填报台** ——
+    管理视角（教研室主任 / 院系管理员 / 超管，`!isTeacher`）传 `assignment-mode`，
+    抽屉内对**非本人负责**的档案一律只读（能看材料 / 预览 / 下载 PDF）。
+    本人负责的档仍可写（负责人即填报人，院系管理员发布的院系级档案就属于这种）；
+    教师视角**不传**，填报路径一字未改。
   -->
   <ArchiveDetailDrawer
     ref="drawerRef"
     v-model:visible="detailVisible"
     :archive-id="detailArchiveId"
     :initial-tab="detailInitialTab"
+    :assignment-mode="!isTeacher"
     @changed="refreshList"
   />
   </div>
@@ -1690,6 +2222,67 @@ async function onExport(): Promise<void> {
   align-items: center;
   gap: 12px;
   margin: 12px 0 8px;
+}
+
+/* 院系级公共池提示条：夹在筛选卡与列表之间，别把列表挤下去 */
+.pool-alert {
+  margin-top: 12px;
+}
+
+/* Phase 226：分配弹窗与学年任务弹窗的正文 */
+.assign-panel__name {
+  margin: 0 0 4px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--el-text-color-primary);
+}
+
+.assign-panel__current {
+  margin: 0 0 14px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+/* 批量分配：一行摘要把几个档案名挤在一起，允许换行、别撑破弹窗 */
+.assign-panel__current--wrap {
+  line-height: 1.6;
+  word-break: break-all;
+}
+
+/* 批量分配失败清单：红字列表，明确「哪几条没分、为什么」 */
+.assign-panel__fails {
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: 4px;
+  background: var(--el-color-danger-light-9);
+  border: 1px solid var(--el-color-danger-light-7);
+}
+
+.assign-panel__fails-title {
+  margin: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--el-color-danger);
+}
+
+.assign-panel__fails ul {
+  margin: 0;
+  padding-left: 18px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.assign-panel__fails li {
+  font-size: 12px;
+  line-height: 1.7;
+  color: var(--el-text-color-regular);
+}
+
+.assign-panel__hint {
+  margin: 4px 0 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--el-text-color-secondary);
 }
 
 .list-summary {

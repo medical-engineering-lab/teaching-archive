@@ -851,7 +851,7 @@ def export_scope_label(principal: Principal, org_names: dict[int, str]) -> str:
 
 
 def export_filename(principal: Principal, org_names: dict[int, str], *, today: date) -> str:
-    """规范文件名：`人员清单_软件教研室_20261023.xlsx`。
+    """规范文件名：`人员清单_计算机应用教研室_20261023.xlsx`。
 
     文件名里带范围与日期，是为了让下载目录里同时躺着几个导出时不用打开就知道谁是谁
     （旧名固定 `users.xlsx`，第二次下载直接变成 `users (1).xlsx`）。
@@ -1000,7 +1000,7 @@ def _append_org_template_extras(
             "E00000",
             "张三（示例，请删除整行）",
             "zhangsan",
-            "计算机学院 / 软件教研室",
+            "计算机学院 / 计算机应用教研室",
             "教师",
         ]
     )
@@ -1118,7 +1118,7 @@ def build_template(
             [
                 "归属",
                 "必填，从下拉选择。可只选学院，也可选「学院 / 教研室」，"
-                "例：计算机学院 / 软件教研室",
+                "例：计算机学院 / 计算机应用教研室",
             ]
         )
         guide.append(
@@ -1288,7 +1288,7 @@ def resolve_affiliation(
     if college is None:
         if len(parts) == 1 and college_name in ctx.room_college_names:
             parents = sorted(ctx.room_college_names[college_name])
-            example = f"{parents[0]} / {college_name}" if parents else "计算机学院 / 软件教研室"
+            example = f"{parents[0]} / {college_name}" if parents else "计算机学院 / 计算机应用教研室"
             return None, None, f"「{college_name}」是教研室，请写成「学院 / 教研室」，例如：{example}"
         return None, None, f"归属中的学院不存在：{college_name}"
 

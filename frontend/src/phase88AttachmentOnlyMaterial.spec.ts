@@ -3,17 +3,17 @@
  *
  * 口径见 `docs/phase88-material-instance-link.md`：
  *
- * - §2.4 主按钮文案：`has_form = false` → 「**上传文件**」；`true` → 「+ 新增材料」；
  * - §2.1 附件页签「上传附件」在**仅附件档案**下**仍可用**，且走**上传即建材料**
  *   （`POST /archives/{id}/entries/upload` → `uploadArchiveEntry`），上传后材料清单出现新材料；
- * - ⚠️ **未传 `hasForm`** 必须与「明确 `false`」区分（Vue 的 Boolean prop「缺省即 false」陷阱）——
- *   未传能力的调用方不能莫名看到「上传文件 / 上传附件」。
+ * - §2.4 曾按 `has_form` 分叉顶部主按钮文案（`false` → 「上传文件」/ `true` → 「+ 新增材料」），
+ *   经 Phase 121 / Phase 130 §B1 反复调整后，**Phase 240** 由用户裁决把该入口整体下线
+ *   （与行内「上传文件」重复）—— 本节改为反向守卫，`hasForm` 已不是组件消费的输入。
  *
  * Phase 90 §2.3（`docs/phase90-archive-delete-list-parity-review-diff.md`）：
  * **有表项目档案**的上传入口改到附件页签的「**成员区块**」（成员维度通道），
  * 不再是「页头档案级上传块」—— 故本文件里该条的断言随之更新。
  *
- * ⚠️ `ArchiveAttachmentsTab` 会 `useAuthStore()` → 挂载前必须装 Pinia。
+ * ⚠️ 挂载本组件前必须装 Pinia（历史上组件内部 `useAuthStore()`，Phase 240 已不再调用）。
  */
 import { existsSync, readFileSync } from 'node:fs'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -167,13 +167,12 @@ const STUBS = {
 }
 
 /**
- * `ArchiveEntryContent.vue` 源码（Phase 130 §B1）：两个建材料入口**合并**成一个
- * `+ 新增材料 ▾` 下拉 —— 下拉菜单项在**弹层里懒渲染**（未展开时不在 DOM），
- * 故「两项都在」用**源码反向钉**（谁再砍掉任一项谁红），而非挂载断言。
+ * `ArchiveEntryContent.vue` 源码：用于**反向钉**「`+ 新增材料 ▾` 相关符号不得回归」
+ * （下拉项在弹层里懒渲染、已删除的符号也挂载不出来，只能靠源码断言）。
  */
 const ENTRY_CONTENT_SRC = (() => {
   const fileUrl = new URL('./components/ArchiveEntryContent.vue', import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
 })()
 
@@ -204,59 +203,38 @@ beforeEach(() => {
 })
 
 /**
- * Phase 121 曾把两个建材料入口**按档案形态分叉**（「上传文件」只在仅附件档案出现）；
- * **Phase 130 §B1（甲）推翻该分叉** —— 两个入口**合并**成一个 `+ 新增材料 ▾` 下拉，
- * 两种档案形态都常驻（“上传文件建材料”是有表档案里也**需要**的入口：
- * 后端 `upload_archive_entry_with_file` 对已归档也放行）。
+ * Phase 88 §2.4 → Phase 121 → Phase 130 §B1 一直在调「材料清单头部的建材料入口怎么摆」；
+ * **Phase 240** 用户裁决 `+ 新增材料 ▾` 与行内「上传文件」**重复** → 入口整体下线。
  *
- * ⚠️ 本 describe 的旧断言（`hasForm=false` → 有「上传文件」无「+ 新增材料」；`hasForm=true` →
- * 无「上传文件」）是**被本批有意推翻的**旧行为 —— 属【用例过时】，已同步为新口径（不是删断言）。
+ * ⚠️ 本 describe 的旧断言（两种档案形态下都看得到「+ 新增材料」下拉、`onUploadMaterial`
+ * 直调上传）是**被本批有意推翻的**旧行为 —— 属【用例过时】，已同步为新口径（不是删断言）。
  */
-describe('Phase 88 §2.4 / Phase 105 §三/§五 / Phase 121 / Phase 130 §B1：材料清单的两个建材料入口', () => {
-  it('⑫a **仅附件档案**（hasForm=false）→ 触发按钮显「+ 新增材料」，且下拉**只**含「上传文件建材料」一项', async () => {
+describe('Phase 240：「+ 新增材料 ▾」入口整体下线（推翻 Phase 130 §B1）', () => {
+  it('⑫a **仅附件档案**（hasForm=false）→ 不再有「+ 新增材料」', async () => {
     const wrapper = contentFactory({ hasForm: false })
     await flushPromises()
-    const texts = buttonTexts(wrapper)
-    // Phase 130 §B1：入口合并成一个下拉触发器 → 按钮文案统一为「+ 新增材料」
-    expect(texts.some((text) => text.includes('新增材料'))).toBe(true)
-    // 下拉两项显隐靠**源码钉**：无表档案**没有**「新建空白材料（绑表）」（该项 `!attachmentOnly`），
-    // 但「上传文件建材料」两项档案**共有**。
-    expect(ENTRY_CONTENT_SRC).toContain('<el-dropdown-item v-if="!attachmentOnly" command="form">')
-    expect(ENTRY_CONTENT_SRC).toContain('上传文件建材料')
+    expect(buttonTexts(wrapper).some((text) => text.includes('新增材料'))).toBe(false)
   })
 
-  it('⑫b **有表档案**（hasForm=true）→ 下拉**两项都在**（新建空白材料 + 上传文件建材料）← Phase 130 §B1 恢复', async () => {
+  it('⑫b **有表档案**（hasForm=true）→ 同样没有（入口不再按档案形态分叉）', async () => {
     const wrapper = contentFactory({ hasForm: true })
     await flushPromises()
-    const texts = buttonTexts(wrapper)
-    expect(texts.some((text) => text.includes('新增材料'))).toBe(true)
-    // 「有表档案下两种建材料入口都存在」= 用户 C-h 的**反向钉**：谁再砍掉任一项谁红。
-    expect(ENTRY_CONTENT_SRC).toContain('<el-dropdown-item v-if="!attachmentOnly" command="form">')
-    expect(ENTRY_CONTENT_SRC).toContain('上传文件建材料')
+    expect(buttonTexts(wrapper).some((text) => text.includes('新增材料'))).toBe(false)
   })
 
-  it('⑫b′ ⚠️ **未传 hasForm** → 按「有表」口径（Boolean prop 缺省陷阱：未传 ≠ false，不许因此只留上传项）', async () => {
+  it('⑫b′ **未传 hasForm** → 也没有（Boolean prop 缺省陷阱已无关：组件不再读 hasForm）', async () => {
     const wrapper = contentFactory()
     await flushPromises()
-    const texts = buttonTexts(wrapper)
-    expect(texts.some((text) => text.includes('新增材料'))).toBe(true)
-    // 未传 hasForm → `attachmentOnly = (undefined === false) = false` → 「新建空白材料（绑表）」该项照常渲染
-    expect(ENTRY_CONTENT_SRC).toContain('<el-dropdown-item v-if="!attachmentOnly" command="form">')
+    expect(buttonTexts(wrapper).some((text) => text.includes('新增材料'))).toBe(false)
+    expect(ENTRY_CONTENT_SRC).not.toContain('attachmentOnly')
   })
 
-  it('hasForm=false 时上传文件 → 走「上传即建材料」并刷新选中新材料', async () => {
-    const wrapper = contentFactory({ hasForm: false })
-    await flushPromises()
-    const file = new File(['hello'], '新上传.pdf', { type: 'application/pdf' })
-    const vm = wrapper.vm as unknown as {
-      onUploadMaterial: (payload: { raw: File }) => Promise<void>
-    }
-    await vm.onUploadMaterial({ raw: file })
-    await flushPromises()
-    // Phase 105 §三：第 4 参 = 代负责人上传的 ownerUserId（非管理员 / 非代传时为 null）
-    expect(mocks.uploadEntry).toHaveBeenCalledWith(151, file, null, null)
-    expect(mocks.listEntries).toHaveBeenCalledWith(151)
-    expect(mocks.getEntry).toHaveBeenCalledWith(901)
+  it('上传能力没被删 —— 收敛到行内「上传文件」（原地挂正文，不新建材料）', () => {
+    // ⚠️ 断言只看**代码形态**（函数声明 / 调用），历史注释里会提到被删的符号
+    expect(ENTRY_CONTENT_SRC).not.toContain('async function onUploadMaterial(')
+    expect(ENTRY_CONTENT_SRC).not.toContain('uploadArchiveEntry(')
+    expect(ENTRY_CONTENT_SRC).toContain('triggerReplaceFile')
+    expect(ENTRY_CONTENT_SRC).toContain('replaceMaterialFile(')
   })
 })
 
@@ -269,10 +247,10 @@ describe('Phase 88 §2.4 / Phase 105 §三/§五 / Phase 121 / Phase 130 §B1：
 describe('Phase 154：附件页签已下线', () => {
   it('`ArchiveAttachmentsTab.vue` 已删除，抽屉也不再挂载附件页签', () => {
     const tabUrl = new URL('./components/ArchiveAttachmentsTab.vue', import.meta.url)
-    expect(existsSync(tabUrl.pathname.replace(/^\/+/, ''))).toBe(false)
+    expect(existsSync(decodeURIComponent(tabUrl.pathname).replace(/^\/+/, ''))).toBe(false)
 
     const drawerUrl = new URL('./components/ArchiveDetailDrawer.vue', import.meta.url)
-    const drawer = readFileSync(drawerUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+    const drawer = readFileSync(decodeURIComponent(drawerUrl.pathname).replace(/^\/+/, ''), 'utf-8')
     expect(drawer).not.toContain('ArchiveAttachmentsTab')
     // 抽屉只剩四个页签：概览 / 材料清单 / 历史记录 / 流转记录
     expect(drawer).not.toContain("'attachments'")
@@ -280,7 +258,7 @@ describe('Phase 154：附件页签已下线', () => {
 
   it('前端 API 层不再有附件函数（是删除，不是禁用）', () => {
     const apiUrl = new URL('./api/archiveEntries.ts', import.meta.url)
-    const api = readFileSync(apiUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+    const api = readFileSync(decodeURIComponent(apiUrl.pathname).replace(/^\/+/, ''), 'utf-8')
     for (const name of [
       'listEntryAttachments',
       'uploadEntryAttachment',

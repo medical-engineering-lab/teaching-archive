@@ -172,11 +172,11 @@
 - **前端（§A5 显式化 + §B1 两入口 + §B2 任务附件）**：
   - `frontend/src/phase130AmendNewMaterial.spec.ts::文案：修改中`
   - `frontend/src/phase130AmendNewMaterial.spec.ts::材料清单顶部给出`
-  - `frontend/src/phase130AmendNewMaterial.spec.ts::下拉两项都在`
+  - `frontend/src/phase130AmendNewMaterial.spec.ts::下拉项 / 分发器 / 隐藏 file input 全部不再存在`（Phase 240 取代旧锚点 `::下拉两项都在` —— 该下拉已整体下线）
   - `frontend/src/phase130AmendNewMaterial.spec.ts::已从填报页删除`（Phase 154 取代旧锚点 `::attachmentSections 恒以「任务附件」打头`）
-  - `frontend/src/phase88AttachmentOnlyMaterial.spec.ts::下拉**两项都在**`
+  - `frontend/src/phase88AttachmentOnlyMaterial.spec.ts::⑫a **仅附件档案**`（Phase 240 取代旧锚点 `::下拉**两项都在**`）
   - `frontend/src/phase121AttachmentEntrySplit.spec.ts::任务通道（`archive_id` 为空）同样没有附件区`（Phase 154 取代旧锚点 `::也**保留**「任务附件」`）
-  - `frontend/src/phase98MaterialIntegrity.spec.ts::两个入口都只读后端能力位`
+  - `frontend/src/phase98MaterialIntegrity.spec.ts::Phase 240：`+ 新增材料 ▾` 与档案级能力位`（Phase 240 取代旧锚点 `::两个入口都只读后端能力位`）
 
 ## 不变式
 

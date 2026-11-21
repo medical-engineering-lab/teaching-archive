@@ -1,80 +1,78 @@
 <script setup lang="ts">
 /**
- * 「我维护的档案」面板（Phase 53 建立 / Phase 175 改三栏配置器）——
- * 学院管理员与教研室管理员配置**自己**的维护档案，界面完全一致。
+ * 「维护档案」面板（Phase 53 建立 / Phase 175 加自配置 / Phase 239 按用户裁决精简）。
  *
  * ```text
- * 我维护的档案
- *   ├─ 列表      点卡片 → 详情抽屉；撤销 / 删除记录留在卡片（按行能力位渲染）；
- *   │            无维护材料的坏配置行不展示；用户端不提供「修复」入口
- *   └─ 配置我的维护档案（Phase 175）
- *                配置对象 = 当前登录人（只读，不显示教师选择）
- *                顶部 = 当前学年（只读）/ 学期 / 截止（留空按学期结束日）/ 说明
- *                中间 = 三栏选表器（主题 / 表 / 已选），与管理端**同一份组件**
- *                底部 = 预览并提交（至少一张表，不再有「仅附件」）
+ * 维护档案
+ *   ├─ 状态统计卡   应报 / 待填报 / 审核中 / 已归档（**可点击** → 下面列表只剩这一类）
+ *   ├─ 学年下拉     只在已加载数据里筛，不发请求
+ *   └─ 列表         点卡片 → 详情抽屉；撤销 / 删除记录留在卡片（按行能力位渲染）；
+ *                   无维护材料的坏配置行不展示；用户端不提供「修复」入口
  * ```
  *
- * 与「维护档案配置」的**唯一区别**是配置对象（自己 vs 下级）与提交接口
- * （`createSelfAssignments` 一次 `form_ids` vs 逐表下发），选表逻辑不重复实现。
+ * **Phase 239（2026-11-20 用户裁决）**，用户原话：
  *
- * 边界：
+ * > 教研室主任和普通教师的 我维护的档案改为维护档案，去掉配置我的维护档案，
+ * > 维护档案，项目档案等选项；提供应报，已归档，审核中，待填报等点击标题，
+ * > 在下面看到对应的档案
+ *
+ * 三件事：
+ *
+ * 1. **改名**：页签与面板标题「我维护的档案」→「维护档案」（`?tab=my-maintenance` 深链不变）；
+ * 2. **摘掉自配置入口**：删「配置我的维护档案」按钮与该弹窗（含三栏选表器、预览、结果）。
+ *    档案由院系在项目中心发布学年任务时铺开（Phase 226/238），老师不再自己配；
+ *    后端 `/maintenance/self/assignments` 接口**保留**（只下线前端入口，需要时可恢复）。
+ * 3. **类型筛选换成状态统计卡**：原 `全部 / 维护档案 / 项目档案`（`ArchiveTypeFilter`）撤掉 ——
+ *    项目档案与维护档案在列表里已经有「项目档案」标签区分，且老师的真实疑问是
+ *    「我还有几份没交」，不是「哪个类型有几份」。四张卡与「当期档案」同一套视觉
+ *    （`CurrentYearArchivesPanel` 的 `.stat-cell`），一眼对得上两个页签的数字。
+ *
+ * ⚠️ **「已归档」要能点开，后端必须下发归档行**：Phase 150 曾裁决「归档后从
+ * 『维护档案配置 / 我维护的档案』两处列表消失」（`visible_condition`），而本期要求
+ * 「点『已归档』看到对应档案」必然推翻它。做法是给 `/self/assignments` 加
+ * `include_archived` 开关（**默认仍 False**），只在本面板传 True ——
+ * 「维护档案配置」等其它入口的 Phase 150 口径原样保留。
+ *
+ * 边界（不变）：
  * - 本面板**没有**任何人员选择；
  * - 所有接口走 `/maintenance/self/*`，服务端强制 `user_id = 当前登录人`；
  * - 教师端不出现本面板（由页签按角色裁剪，后端也只认 maintenance:self:* ）；
  * - 组织范围校验仍然后端说了算 —— 前端不按角色另造一套范围规则。
- *
- * Phase 178（`docs/phase178-archive-type-filter.md`）：顶部类型筛选从「没设 placeholder 的
- * `el-select`（显示『请选择』）」换成显式三段筛选 `全部 / 维护档案 / 项目档案`（`ArchiveTypeFilter`）。
- * **教研管理员与院系管理员共用这一处** —— 同一组件、同一接口，不按角色分叉。
- * 判定口径统一在 `utils/archiveType.ts`（`PROJECT` → 项目档案，其余含 `null` 一律维护档案）；
- * 计数按「学年 + 状态」候选行统计（`全部 = 个人 + 项目`），切换筛选**不发请求**。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { useAuthStore } from '@/stores/auth'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { QuestionFilled } from '@element-plus/icons-vue'
 import {
   cancelSelfAssignment,
-  createSelfAssignments,
   deleteProjectRecord,
   deleteSelfAssignmentRecord,
   listSelfAssignments,
   ensureArchiveForItem,
-  type CreateAssignmentsBlocked,
   type MaintenanceAssignmentRow,
-  type MaintenanceConfigOption,
 } from '@/api/maintenance'
-import { blockedCountNotice, describeBlocked } from '@/utils/maintenanceBlocked'
 import {
-  maintenanceCardState,
   maintenanceCardStateLabel,
   maintenanceCardStateTag,
-  termLabel,
+  maintenanceStatusLabel,
+  maintenanceStatusTag,
   termWord,
+  type TagType,
 } from '@/utils/maintenanceStatus'
-import { useCurrentAcademicYear } from '@/composables/useCurrentAcademicYear'
 import { notifyError } from '@/utils/notify'
 import { promptArchiveRevokeReason } from '@/utils/archiveRevoke'
 import { fetchAllPages } from '@/utils/fetchAllPages'
-import AppFormDialog from '@/components/AppFormDialog.vue'
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
 import ArchiveDetailDrawer from '@/components/ArchiveDetailDrawer.vue'
-import MaintenanceFormPicker from '@/components/MaintenanceFormPicker.vue'
 import RoleTag from '@/components/RoleTag.vue'
 import type { ArchiveTabKey } from '@/utils/archiveActions'
-// Phase 178：档案类型判定 / 计数 / 过滤的**唯一真源**（与教师端「我的档案」共用）
+// 档案类型判定（卡片上的「项目档案 / 维护档案」标签仍用它）
 import {
   archiveTypeOf,
-  countArchiveTypes,
-  filterByArchiveType,
   PERSONAL_ARCHIVE_LABEL,
   PROJECT_ARCHIVE_LABEL,
-  type ArchiveTypeValue,
 } from '@/utils/archiveType'
-import ArchiveTypeFilter from '@/components/ArchiveTypeFilter.vue'
 
-const authStore = useAuthStore()
 const route = useRoute()
 const router = useRouter()
 
@@ -84,117 +82,127 @@ const router = useRouter()
  */
 const TERMINAL_ITEM_STATUSES = ['finalized', 'archived', 'completed']
 
-/** 配置我的维护档案（Phase 175：三栏选表器 + 预览）。 */
-const createVisible = ref(false)
-const previewVisible = ref(false)
-const submitResultVisible = ref(false)
-const submitting = ref(false)
-/** 已选表（由选表器 `change` 回传解析结果；`selectedFormIds` 仍是唯一的勾选真源）。 */
-const selectedFormIds = ref<number[]>([])
-const selectedForms = ref<MaintenanceConfigOption[]>([])
-const UNCLASSIFIED = '__unclassified__'
 
-/**
- * 配置对象固定为当前登录人 —— 学院管理员与教研室管理员走同一条路径。
- * 后端仍按登录人的组织范围校验，前端不另造规则。
- */
-const OWNER_ID = computed<number | null>(() => authStore.profile.id)
-const ownerLabel = computed(() => authStore.displayName)
-
-/** 只配当前学年（`listAcademicYears()` 里 `is_current && status === 1`）。 */
-const { text: academicYearText, startYear, load: loadAcademicYears } = useCurrentAcademicYear()
-
-/**
- * 顶部业务参数。`year` 不在表单里 —— 它就是「当前学年」，改了才是错的；
- * 截止留空由后端按所选学年 / 学期结束日补默认。
- */
-const createForm = ref({
-  term: 0,
-  deadline: '' as string | null,
-  remark: '',
-})
-
-/** 提交结果：单次请求只回计数，逐条原因靠 `blocked_details`。 */
-interface SubmitSummary {
-  created: number
-  skipped: number
-  repaired: number
-  blocked: Array<{ label: string; reason: string }>
-  failed: Array<{ label: string; message: string }>
-}
-const submitResult = ref<SubmitSummary | null>(null)
-
-const TERM_OPTIONS = [
-  { value: 0, label: '全学年' },
-  { value: 1, label: '第一学期' },
-  { value: 2, label: '第二学期' },
-]
-
-/** 我维护的档案列表（服务端只返回本人）。 */
+/** 维护档案列表（服务端只返回本人）。 */
 const rows = ref<MaintenanceAssignmentRow[]>([])
 const listLoading = ref(false)
 
 /**
- * Phase 151（2026-10-17 用户裁决）：顶部筛选**只过滤当前已加载列表** ——
- * 学年 / 类型 / 状态三个下拉，不再把它们塞进请求参数（后端接口零改动）。
+ * Phase 151（2026-10-17 用户裁决）：筛选**只过滤当前已加载列表**，不塞进请求参数。
  *
- * Phase 178：类型那个下拉换成**显式三段筛选**（`ArchiveTypeFilter`）—— 原先的
- * `el-select` 没设 placeholder，空值显示「请选择」，用户第一眼不知道这里能筛什么。
- * 值域同时从 `'' | 'MAINTENANCE' | 'PROJECT'` 收敛成 `'all' | 'personal' | 'project'`：
- * 严格比 `'MAINTENANCE'` 会把 `archive_type` 为 `null` 的老数据漏掉（「全部 10 条、
- * 个人 7 条」对不上）。
+ * Phase 239（2026-11-20 用户裁决）：撤掉「类型」与「状态下拉」两处筛选 ——
+ * 类型由四张状态卡取代（列表行仍有「项目档案 / 维护档案」标签），
+ * 状态下拉与状态卡是两套口径（`pending/draft/finalized` vs
+ * `待填报/审核中/已归档`），并存必然出现「卡上 46、列表里 12」的对不上。
  */
 const yearFilter = ref<number | null>(null)
-const typeFilter = ref<ArchiveTypeValue>('all')
-const stateFilter = ref<string>('')
-
-const STATE_FILTERS = [
-  { value: '', label: '全部状态' },
-  { value: 'pending', label: '待维护' },
-  { value: 'draft', label: '草稿' },
-  { value: 'finalized', label: '已提交' },
-]
 
 /** 卡片列表：按学年分组 + 前端分页。 */
 const PAGE_SIZE = 10
 const page = ref(1)
 const expandedYears = ref<number[]>([])
 
-/** 已归档档案不在这两个页面出现（2026-10-17 用户裁决；后端已不下发，这里是兜底）。 */
-function isArchivedRow(row: MaintenanceAssignmentRow): boolean {
-  const raw = String(row.item_status ?? '')
-  return raw === 'archived' || row.status === 'archived'
+/**
+ * 一行属于哪个状态桶（Phase 239）。
+ *
+ * 口径**档案级优先、材料级兜底** —— 项目档案提交后档案进 `submitted`，而材料可能
+ * 还停在 `draft`，只看材料会把「等审核」显示成「待填报」：
+ * - `archived`：档案已归档（`archive_status`）或材料终态（老数据没有 `archive_status`）；
+ * - `reviewing`：审核中（档案 `submitted`/`reviewing`，或材料同名状态）；
+ * - `cancelled`：作废行，**不计入应报**；
+ * - `todo`：其余（草稿 / 待维护）—— 「待填报」。
+ */
+type StatBucket = 'todo' | 'reviewing' | 'archived' | 'cancelled'
+
+function statBucketOf(row: MaintenanceAssignmentRow): StatBucket {
+  const material = String(row.item_status ?? '')
+  const archive = String(row.status ?? '')
+  const archiveState = String(row.archive_status ?? '')
+  if (material === 'cancelled' || archive === 'cancelled') return 'cancelled'
+  if (archiveState === 'archived' || material === 'archived' || archive === 'archived') {
+    return 'archived'
+  }
+  if (
+    archive === 'submitted' ||
+    archive === 'reviewing' ||
+    material === 'submitted' ||
+    material === 'reviewing'
+  ) {
+    return 'reviewing'
+  }
+  return 'todo'
 }
 
 const yearOptions = computed(() => {
   const years = new Set<number>()
-  for (const row of rows.value) if (!isArchivedRow(row)) years.add(row.year)
+  for (const row of rows.value) {
+    if (row.item_id === null) continue
+    years.add(row.year)
+  }
   return [...years].sort((a, b) => b - a)
 })
 
 /**
- * Phase 178：**候选行** = 「学年 ∩ 状态」筛完、**还没按类型筛**的行。
- *
- * 三段筛选上的计数从它统计 —— `全部 = 个人 + 项目` 恒成立，且数字随学年 / 状态联动
- * （换个学年，三个数字一起变），不会出现「全部 10、个人 7、项目 0」这种缺口。
+ * **候选行** = 只要「有材料 + 学年对」的行，**不按状态剔** ——
+ * 四张卡的计数从它统计，所以「应报 = 待填报 + 审核中 + 已归档」恒成立，
+ * 且数字随学年联动（换个学年，四个数字一起变）。
  */
 const candidateRows = computed(() =>
   rows.value.filter((row) => {
     // 用户端不展示没有维护材料的坏配置行，也不提供「修复」入口。
     if (row.item_id === null) return false
-    if (isArchivedRow(row)) return false
     if (yearFilter.value !== null && row.year !== yearFilter.value) return false
-    if (stateFilter.value && maintenanceCardState(row.item_status, row.status) !== stateFilter.value) {
-      return false
-    }
     return true
   }),
 )
 
-const typeCounts = computed(() => countArchiveTypes(candidateRows.value))
+/** 四张统计卡：应报 / 待填报 / 审核中 / 已归档。 */
+interface StatCard {
+  key: 'all' | 'todo' | 'reviewing' | 'archived'
+  label: string
+  count: number
+  tone: 'plain' | 'done' | 'review' | 'todo'
+}
 
-/** 最终可见行 = 候选行再按类型过滤（学年 ∩ 状态 ∩ 类型）—— 纯前端，不发请求。 */
-const visibleRows = computed(() => filterByArchiveType(typeFilter.value, candidateRows.value))
+const statCards = computed<StatCard[]>(() => {
+  let todo = 0
+  let reviewing = 0
+  let archived = 0
+  for (const row of candidateRows.value) {
+    const bucket = statBucketOf(row)
+    if (bucket === 'todo') todo += 1
+    else if (bucket === 'reviewing') reviewing += 1
+    else if (bucket === 'archived') archived += 1
+  }
+  return [
+    { key: 'all', label: '应报', count: todo + reviewing + archived, tone: 'plain' },
+    { key: 'todo', label: '待填报', count: todo, tone: 'todo' },
+    { key: 'reviewing', label: '审核中', count: reviewing, tone: 'review' },
+    { key: 'archived', label: '已归档', count: archived, tone: 'done' },
+  ]
+})
+
+/** 当前选中的卡；`all` = 应报（含已归档）。 */
+const statFilter = ref<StatCard['key']>('all')
+
+/** 最终可见行 = 候选行按选中的卡过滤 —— 纯前端，不发请求。 */
+const visibleRows = computed(() =>
+  candidateRows.value.filter((row) => {
+    if (statFilter.value === 'all') return statBucketOf(row) !== 'cancelled'
+    return statBucketOf(row) === statFilter.value
+  }),
+)
+
+/** 点卡片：切筛选并回到第一页（不刷新数据）。 */
+function selectStat(key: StatCard['key']): void {
+  statFilter.value = key
+  page.value = 1
+  // 换桶之后可见的学年组会变（比如只看「已归档」时只剩 2025 那一组）——
+  // 必须**清空再重算**展开态：`syncExpandedYears` 会「保留仍在的展开项」，
+  // 若沿用上一个桶的展开记录，新桶的组会整段折叠着，用户点了卡却看不到东西。
+  expandedYears.value = []
+  syncExpandedYears()
+}
 
 const pageRows = computed(() =>
   visibleRows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE),
@@ -241,7 +249,7 @@ function syncExpandedYears(): void {
   expandedYears.value = years.includes(current) ? [current] : [years[0]]
 }
 
-watch([yearFilter, typeFilter, stateFilter], () => {
+watch(yearFilter, () => {
   page.value = 1
   syncExpandedYears()
 })
@@ -262,6 +270,31 @@ function cardMeta(row: MaintenanceAssignmentRow): string[] {
   ]
 }
 
+/**
+ * 卡片状态文案 / 颜色（Phase 239）。
+ *
+ * 为什么不直接 `maintenanceCardStateLabel(item_status, status)`：那个函数只有
+ * `pending / draft / finalized / cancelled` 四态（维护档案的状态机），
+ * 项目档案的 `submitted` / `archived` 会被归一成「草稿」——
+ * 归档行会显示成草稿，等审核的行也显示成草稿，与顶上的状态卡自相矛盾。
+ * 这里按 `statBucketOf` 的四桶取文案，桶与卡**同源**。
+ */
+function cardStateText(row: MaintenanceAssignmentRow): string {
+  const bucket = statBucketOf(row)
+  if (bucket === 'archived') return maintenanceStatusLabel('archived')
+  if (bucket === 'reviewing') return maintenanceStatusLabel('reviewing')
+  if (bucket === 'cancelled') return maintenanceStatusLabel('cancelled')
+  return maintenanceCardStateLabel(row.item_status, row.status)
+}
+
+function cardStateTag(row: MaintenanceAssignmentRow): TagType {
+  const bucket = statBucketOf(row)
+  if (bucket === 'archived') return maintenanceStatusTag('archived')
+  if (bucket === 'reviewing') return maintenanceStatusTag('reviewing')
+  if (bucket === 'cancelled') return maintenanceStatusTag('cancelled')
+  return maintenanceCardStateTag(row.item_status, row.status)
+}
+
 /** 卡片 key：合成行（无派发行）用 item 兜底，避免同键。 */
 function rowKey(row: MaintenanceAssignmentRow): string {
   return String(row.assignment_id ?? `item-${row.item_id ?? 'none'}`)
@@ -274,59 +307,15 @@ const archiveDrawerRow = ref<MaintenanceAssignmentRow | null>(null)
 const archiveDrawerId = ref<number | null>(null)
 const archiveDrawerTab = ref<ArchiveTabKey>('content')
 
-
-/** 一张表属于哪个主题（后端未归类时 `theme_code` 为 null）。 */
-function themeKeyOf(option: MaintenanceConfigOption): string {
-  return option.theme_code || UNCLASSIFIED
-}
-
-/** 分组标题：`S1 教学建设` / `未归类`（主题名来自已选表自身，不用再查一遍表的全集）。 */
-function themeLabelOf(code: string, sample?: MaintenanceConfigOption): string {
-  const name = sample?.theme_name ?? ''
-  if (code === UNCLASSIFIED) return name ? `未归类 ${name}` : '未归类'
-  return name ? `${code} ${name}` : code
-}
-
-function formLabel(option: Pick<MaintenanceConfigOption, 'display_no' | 'form_name'>): string {
-  return `${option.display_no ?? ''} ${option.form_name ?? ''}`.trim()
-}
-
-/** 选择器回传的解析结果 —— 预览分组与提交标签都用它，不再自己按 id 反查。 */
-function onPickerChange(payload: { ids: number[]; forms: MaintenanceConfigOption[] }): void {
-  selectedFormIds.value = payload.ids
-  selectedForms.value = payload.forms
-}
-
-/** 预览 / 结果里按 `form_id` 找回表名（`blocked_details` 只给 id）。 */
-function labelOfFormId(formId: number | null | undefined): string {
-  if (formId == null) return '（未指定表格）'
-  const hit = selectedForms.value.find((form) => form.form_id === formId)
-  return hit ? formLabel(hit) : `#${formId}`
-}
-
-/** 预览：按主题分组的已选清单。 */
-const previewGroups = computed(() => {
-  const groups = new Map<string, MaintenanceConfigOption[]>()
-  for (const form of selectedForms.value) {
-    const key = themeKeyOf(form)
-    const list = groups.get(key) ?? []
-    list.push(form)
-    groups.set(key, list)
-  }
-  return [...groups.entries()].map(([code, items]) => ({
-    code,
-    label: themeLabelOf(code, items[0]),
-    items,
-  }))
-})
-
 async function loadRows(): Promise<void> {
   listLoading.value = true
   try {
     // Phase 151：筛选全在前端做 → 这里拉全，不再传 status / term。
     // Phase 153 C2：按 `total` 拉完所有分页（原先固定 100 条，第 101 条起静默丢失）。
+    // Phase 239：`include_archived` **只为这一页开** —— 四张状态卡里有「已归档」，
+    // 不下发归档行就永远是 0（Phase 150 的排除口径在其它入口仍然生效）。
     const items = await fetchAllPages((page, pageSize) =>
-      listSelfAssignments({ page, page_size: pageSize }),
+      listSelfAssignments({ page, page_size: pageSize, include_archived: true }),
     )
     rows.value = items
     const maxPage = Math.max(1, Math.ceil(visibleRows.value.length / PAGE_SIZE))
@@ -334,105 +323,11 @@ async function loadRows(): Promise<void> {
     syncExpandedYears()
   } catch (err) {
     rows.value = []
-    notifyError(err instanceof Error ? err.message : '加载我的维护档案失败')
+    notifyError(err instanceof Error ? err.message : '加载维护档案失败')
   } finally {
     listLoading.value = false
     // Phase 158：数据到位后上报档案 id（父级据此判「新增」；失败时给空数组 = 不亮）
     emitDotState()
-  }
-}
-
-/**
- * 打开「配置我的维护档案」：每次进来都从空白开始（不继承上次勾选）。
- *
- * 先把当前学年拿到再开弹窗 —— 选表器用它拉状态快照，用自然年问一次是白跑。
- * 配置对象固定为当前登录人，这里**没有**教师选择参数。
- */
-async function openCreate(): Promise<void> {
-  if (!OWNER_ID.value) {
-    ElMessage.warning('登录信息缺失，请重新登录后再试')
-    return
-  }
-  await loadAcademicYears()
-  selectedFormIds.value = []
-  selectedForms.value = []
-  createForm.value = { term: 0, deadline: '', remark: '' }
-  createVisible.value = true
-}
-
-/** 提交前预览：一张表都没选就只说一句，不打开空弹窗。 */
-function openPreview(): void {
-  if (!selectedForms.value.length) {
-    ElMessage.warning('请至少选择一张表')
-    return
-  }
-  previewVisible.value = true
-}
-
-/**
- * 提交（Phase 175：一次 `form_ids`）。
- *
- * 与配置页的逐表提交不同：自维护没有「逐表下发」的语义，后端一次判重、
- * 一次落库，结果只有「建了几张 / 跳过几张 / 被旧档案挡住几条」。
- * 因此这里**不循环**，把 `blocked_details` 逐条翻成人话即可。
- */
-async function submitCreate(): Promise<void> {
-  const forms = [...selectedForms.value]
-  if (!forms.length) {
-    ElMessage.warning('请至少选择一张表')
-    return
-  }
-  previewVisible.value = false
-  submitting.value = true
-  const summary: SubmitSummary = { created: 0, skipped: 0, repaired: 0, blocked: [], failed: [] }
-  try {
-    const result = await createSelfAssignments({
-      year: startYear.value,
-      term: createForm.value.term,
-      form_ids: forms.map((form) => form.form_id),
-      deadline: createForm.value.deadline || null,
-      required: true,
-      remark: createForm.value.remark || null,
-    })
-    summary.created = result?.created ?? 0
-    summary.skipped = result?.skipped ?? 0
-    summary.repaired = result?.repaired ?? 0
-    const details: CreateAssignmentsBlocked[] = result?.blocked_details ?? []
-    for (const detail of details) {
-      // 与配置页共用同一份文案（Phase 165G），不在这里另拼一套
-      summary.blocked.push({ label: labelOfFormId(detail.form_id), reason: describeBlocked(detail) })
-    }
-    // 只回了计数没回明细时也要说话（否则用户看到「0 张」却不知道为什么）
-    const blockedTotal = result?.blocked ?? 0
-    if (blockedTotal > details.length) {
-      summary.blocked.push({
-        label: `${blockedTotal - details.length} 张表`,
-        reason: blockedCountNotice(blockedTotal - details.length, '未创建'),
-      })
-    }
-  } catch (err) {
-    // 整批请求失败：一条都没建成，如实按「全部失败」报
-    const message = err instanceof Error ? err.message : '提交失败'
-    for (const form of forms) summary.failed.push({ label: formLabel(form), message })
-  } finally {
-    submitting.value = false
-  }
-  // 这里 await：结果弹窗打开、列表刷新、提示都做完才算提交结束（调用方可直接 await）
-  await finishSubmit(summary)
-}
-
-/** 收尾：关配置器、清勾选、刷新列表（`loadRows` 内部会重算红点）、弹结果。 */
-async function finishSubmit(summary: SubmitSummary): Promise<void> {
-  submitResult.value = summary
-  submitResultVisible.value = true
-  createVisible.value = false
-  selectedFormIds.value = []
-  selectedForms.value = []
-  createForm.value = { term: 0, deadline: '', remark: '' }
-  await loadRows()
-  if (!summary.blocked.length && !summary.failed.length) {
-    if (summary.created > 0) ElMessage.success(`已新增 ${summary.created} 张表的维护档案`)
-    else if (summary.repaired > 0) ElMessage.success(`已补齐 ${summary.repaired} 张表的缺失材料`)
   }
 }
 
@@ -541,7 +436,8 @@ function canOperateAssignment(row: MaintenanceAssignmentRow): boolean {
  * Phase 87 §2.3/§2.5：「材料 / 提交记录」= 打开**唯一一份**档案详情抽屉（落「材料清单」）。
  *
  * 与教师端同构 —— 学院 / 教研不再有「填报」直连：一律「抽屉 → 材料清单 →
- * + 新增材料 → 修改 → 填报页」。「修改配置」只在「维护档案配置」页签，本列表不再给。
+ * 材料行的『修改』→ 填报页」（Phase 240 起「+ 新增材料」入口已下线，材料由系统铺）。
+ * 「修改配置」只在「维护档案配置」页签，本列表不再给。
  *
  * `archive_id` 为空（历史孤儿）时先调 `ensure-archive`（幂等）补建再进详情 ——
  * 修掉「进不去 → 永远补不上 archive」的死锁；该行**不置灰**。
@@ -644,8 +540,7 @@ function emitDotState(): void {
 }
 
 onMounted(async () => {
-  // 当前学年与列表都在挂载时取一次：弹窗里只读展示，不等到点开才闪一下
-  await loadAcademicYears()
+  // 列表在挂载时取一次（Phase 239：自配置弹窗已下线，不再预取当前学年）
   await loadRows()
 })
 /** 供项目中心（Phase 59 实时刷新）调用：只重拉数据、不重建组件。 */
@@ -657,9 +552,9 @@ defineExpose({ reload, emitDotState })
   <div class="my-maintenance">
     <div class="panel-head">
       <h3 class="panel-title">
-        <span>我维护的档案</span>
+        <span>维护档案</span>
         <el-tooltip
-          content="这里只配置你自己的维护档案（不配下级）。维护档案只填报，到期由定时任务自动归档；项目档案仅负责人能提交。"
+          content="你自己要维护的档案。维护档案只填报，到期由定时任务自动归档；项目档案仅负责人能提交。点上面的状态卡可只看对应档案。"
           placement="top"
           effect="dark"
         >
@@ -667,8 +562,6 @@ defineExpose({ reload, emitDotState })
         </el-tooltip>
       </h3>
       <div class="list-tools">
-        <!-- Phase 178：类型从「请选择」下拉升级为显式三段筛选（计数按学年 + 状态联动） -->
-        <ArchiveTypeFilter v-model="typeFilter" :counts="typeCounts" />
         <el-select v-model="yearFilter" clearable placeholder="全部学年" class="filter-select">
           <el-option
             v-for="y in yearOptions"
@@ -677,12 +570,26 @@ defineExpose({ reload, emitDotState })
             :value="y"
           />
         </el-select>
-        <el-select v-model="stateFilter" class="filter-select">
-          <el-option v-for="s in STATE_FILTERS" :key="s.value" :label="s.label" :value="s.value" />
-        </el-select>
         <el-button @click="loadRows">刷新</el-button>
-        <el-button type="primary" @click="openCreate">配置我的维护档案</el-button>
       </div>
+    </div>
+
+    <!-- Phase 239：状态统计卡（可点击 → 下面列表只剩这一类）。
+         视觉与「当期档案」同一套 `.stat-cell`，两个页签的数字一眼对得上。 -->
+    <div class="stat-bar" role="tablist" aria-label="按状态筛选">
+      <button
+        v-for="card in statCards"
+        :key="card.key"
+        type="button"
+        role="tab"
+        :aria-selected="statFilter === card.key"
+        class="stat-cell"
+        :class="[`is-${card.tone}`, { 'is-active': statFilter === card.key }]"
+        @click="selectStat(card.key)"
+      >
+        <span class="stat-label">{{ card.label }}</span>
+        <span class="stat-value">{{ card.count }}</span>
+      </button>
     </div>
 
     <el-card shadow="never" class="tams-card">
@@ -701,8 +608,8 @@ defineExpose({ reload, emitDotState })
               :type-label="isProjectRow(row) ? PROJECT_ARCHIVE_LABEL : PERSONAL_ARCHIVE_LABEL"
               :type-tag="isProjectRow(row) ? 'primary' : 'success'"
               :name="cardName(row)"
-              :status-text="maintenanceCardStateLabel(row.item_status, row.status)"
-              :status-tag="maintenanceCardStateTag(row.item_status, row.status)"
+              :status-text="cardStateText(row)"
+              :status-tag="cardStateTag(row)"
               :meta-items="cardMeta(row)"
               :clickable="row.item_id !== null"
               @open="openArchiveDetail(row)"
@@ -748,7 +655,7 @@ defineExpose({ reload, emitDotState })
           </template>
         </section>
         <p v-if="!listLoading && !visibleRows.length" class="empty-hint">
-          {{ rows.length ? '没有符合筛选条件的档案' : '暂无我维护的档案' }}
+          {{ rows.length ? '该状态下暂无档案' : '暂无维护档案' }}
         </p>
       </div>
 
@@ -763,148 +670,6 @@ defineExpose({ reload, emitDotState })
       </div>
     </el-card>
 
-    <!-- ---------------------------------------------- 配置我的维护档案（Phase 175）
-         与「维护档案配置」同一套三栏选表器；区别只在配置对象（自己）与提交接口。 -->
-    <AppFormDialog
-      v-model="createVisible"
-      title="配置我的维护档案"
-      width="1040px"
-      :close-on-click-modal="false"
-    >
-      <div class="cfg-head">
-        <div class="cfg-head__row">
-          <span class="cfg-owner">
-            配置对象：<b>{{ ownerLabel }}</b>
-            <span class="muted">（当前登录人，只能给自己配置）</span>
-          </span>
-          <span class="cfg-academic-year">当前学年：<b>{{ academicYearText }}</b></span>
-          <el-radio-group v-model="createForm.term" size="small">
-            <el-radio v-for="t in TERM_OPTIONS" :key="t.value" :value="t.value">
-              {{ t.label }}
-            </el-radio>
-          </el-radio-group>
-        </div>
-        <div class="cfg-head__row">
-          <div class="cfg-deadline">
-            <el-date-picker
-              v-model="createForm.deadline"
-              type="date"
-              value-format="YYYY-MM-DD"
-              class="cfg-deadline__input"
-              placeholder="留空则按学年或学期结束日自动设置"
-            />
-            <p class="cfg-deadline__hint">
-              全学年取学年结束日；第一学期取第一学期结束日；第二学期取第二学期结束日。
-            </p>
-          </div>
-          <el-input
-            v-model="createForm.remark"
-            class="cfg-remark"
-            maxlength="500"
-            placeholder="说明（可空）"
-          />
-        </div>
-      </div>
-
-      <!-- 三栏选表器：主题 / 表状态 / 已选清单（管理端同款） -->
-      <MaintenanceFormPicker
-        v-if="createVisible && OWNER_ID"
-        v-model="selectedFormIds"
-        :teacher-id="OWNER_ID"
-        :year="startYear"
-        :term="createForm.term"
-        :target-department-id="null"
-        @change="onPickerChange"
-      />
-
-      <template #footer>
-        <div class="cfg-footer">
-          <span class="muted">至少选择一张表才能提交</span>
-          <div class="cfg-footer__right">
-            <el-button @click="createVisible = false">取消</el-button>
-            <el-button
-              type="primary"
-              :disabled="!selectedForms.length"
-              @click="openPreview"
-            >
-              预览并提交（{{ selectedForms.length }}）
-            </el-button>
-          </div>
-        </div>
-      </template>
-    </AppFormDialog>
-
-    <!-- ------------------------------------------------------ 提交前预览 -->
-    <AppFormDialog v-model="previewVisible" title="提交前预览" width="620px">
-      <el-descriptions :column="2" border size="small">
-        <el-descriptions-item label="配置对象">{{ ownerLabel }}</el-descriptions-item>
-        <el-descriptions-item label="学年 / 学期">
-          {{ termLabel(startYear, createForm.term) }}
-        </el-descriptions-item>
-        <el-descriptions-item label="截止日期">
-          {{ createForm.deadline || '按所选学年/学期结束日自动设置' }}
-        </el-descriptions-item>
-        <el-descriptions-item label="共选择">{{ selectedForms.length }} 张</el-descriptions-item>
-        <el-descriptions-item label="说明" :span="2">
-          {{ createForm.remark || '—' }}
-        </el-descriptions-item>
-      </el-descriptions>
-
-      <div v-for="group in previewGroups" :key="group.code" class="cfg-preview-group">
-        <h4 class="cfg-preview-title">{{ group.label }}（{{ group.items.length }}）</h4>
-        <div class="cfg-preview-items">
-          <span v-for="form in group.items" :key="form.form_id" class="cfg-preview-item">
-            {{ formLabel(form) }}
-          </span>
-        </div>
-      </div>
-
-      <p class="hint">
-        提交时后端会统一判重：已被占用的表会被跳过并给出原因，不影响其余表。
-      </p>
-      <template #footer>
-        <el-button @click="previewVisible = false">返回修改</el-button>
-        <el-button type="primary" :loading="submitting" @click="submitCreate">
-          确认提交 {{ selectedForms.length }} 张
-        </el-button>
-      </template>
-    </AppFormDialog>
-
-    <!-- ------------------------------------------------------ 提交结果 -->
-    <AppFormDialog v-model="submitResultVisible" title="提交结果" width="560px">
-      <template v-if="submitResult">
-        <el-descriptions :column="4" border size="small">
-          <el-descriptions-item label="已新增">{{ submitResult.created }}</el-descriptions-item>
-          <el-descriptions-item label="已存在跳过">{{ submitResult.skipped }}</el-descriptions-item>
-          <el-descriptions-item label="旧档案挡住">{{ submitResult.blocked.length }}</el-descriptions-item>
-          <el-descriptions-item label="失败">{{ submitResult.failed.length }}</el-descriptions-item>
-        </el-descriptions>
-        <div v-if="submitResult.repaired" class="cfg-result-block">
-          <p>其中 {{ submitResult.repaired }} 张补齐了缺失材料。</p>
-        </div>
-        <div v-if="submitResult.blocked.length" class="cfg-result-block">
-          <h4>未创建（旧档案挡路）</h4>
-          <p v-for="(item, index) in submitResult.blocked" :key="`b${index}`">
-            <b>{{ item.label }}</b>：{{ item.reason }}
-          </p>
-        </div>
-        <div v-if="submitResult.failed.length" class="cfg-result-block cfg-result-block--error">
-          <h4>提交失败</h4>
-          <p v-for="(item, index) in submitResult.failed" :key="`f${index}`">
-            <b>{{ item.label }}</b>：{{ item.message }}
-          </p>
-        </div>
-        <p v-if="submitResult.skipped && !submitResult.blocked.length" class="hint">
-          跳过的是你已有同类维护记录的表；如需重建请先撤销旧档案。
-        </p>
-        <p v-if="!submitResult.blocked.length && !submitResult.failed.length" class="hint">
-          列表已刷新。
-        </p>
-      </template>
-      <template #footer>
-        <el-button type="primary" @click="submitResultVisible = false">知道了</el-button>
-      </template>
-    </AppFormDialog>
     <!-- Phase 87 §2.3：本面板不在 ArchivesView 下（挂 TaskCenterView），
          自带一个实例但**复用同一组件**（不复制 UI / 逻辑） -->
     <ArchiveDetailDrawer
@@ -960,6 +725,71 @@ defineExpose({ reload, emitDotState })
 
 .filter-select {
   width: 130px;
+}
+
+/* ------------------------------------------------------------------ */
+/* Phase 239：状态统计卡（应报 / 待填报 / 审核中 / 已归档，可点击）      */
+/* 视觉对齐「当期档案」的 `.stat-cell`（CurrentYearArchivesPanel），     */
+/* 区别只在于这里是 button + 选中态，那边是纯展示格。                   */
+/* ------------------------------------------------------------------ */
+.stat-bar {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.stat-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 14px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+  background: var(--el-fill-color-lighter);
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.stat-cell:hover {
+  border-color: var(--el-color-primary-light-5);
+}
+
+.stat-cell.is-active {
+  border-color: var(--el-color-primary);
+  background: var(--el-color-primary-light-9);
+}
+
+.stat-label {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+.stat-value {
+  font-size: 20px;
+  font-weight: 600;
+  line-height: 1.2;
+  color: var(--el-text-color-primary);
+}
+
+.stat-cell.is-active .stat-value,
+.stat-cell.is-active .stat-label {
+  color: var(--el-color-primary);
+}
+
+/* 与「当期档案」同口径：待填报 = 红、审核中 = 橙、已归档 = 绿（应报保持中性） */
+.stat-cell.is-todo .stat-value {
+  color: var(--el-color-danger);
+}
+
+.stat-cell.is-review .stat-value {
+  color: var(--el-color-warning);
+}
+
+.stat-cell.is-done .stat-value {
+  color: var(--el-color-success);
 }
 
 .card-list {
@@ -1018,114 +848,6 @@ defineExpose({ reload, emitDotState })
   display: flex;
   justify-content: flex-end;
   margin-top: 16px;
-}
-
-/* ------------------------------------------------------------------ */
-/* Phase 175：配置我的维护档案（三栏选表器的外壳部分）                  */
-/* 三栏本身的样式在 MaintenanceFormPicker.vue；这里只管顶部参数 /       */
-/* footer / 预览 / 结果 —— 与管理端保持一致，避免两个弹窗长得不一样。  */
-/* ------------------------------------------------------------------ */
-.cfg-head {
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-  padding-bottom: 12px;
-  border-bottom: 1px solid var(--el-border-color-lighter);
-}
-
-.cfg-head__row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 12px;
-}
-
-.cfg-owner,
-.cfg-academic-year {
-  font-size: 13px;
-  color: var(--el-text-color-regular);
-}
-
-.cfg-deadline {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-
-.cfg-deadline__input {
-  width: 180px;
-}
-
-.cfg-deadline__hint {
-  margin: 0;
-  max-width: 320px;
-  font-size: 12px;
-  line-height: 1.4;
-  color: var(--el-text-color-secondary);
-}
-
-.cfg-remark {
-  flex: 1;
-  min-width: 220px;
-}
-
-.cfg-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.cfg-footer__right {
-  display: flex;
-  gap: 8px;
-}
-
-.cfg-preview-group {
-  margin-top: 14px;
-}
-
-.cfg-preview-title {
-  margin: 0 0 6px;
-  font-size: 13px;
-  font-weight: 600;
-  color: var(--el-text-color-primary);
-}
-
-.cfg-preview-items {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
-
-.cfg-preview-item {
-  padding: 3px 8px;
-  border-radius: 4px;
-  background: var(--el-fill-color-light);
-  font-size: 12px;
-  color: var(--el-text-color-regular);
-}
-
-.cfg-result-block {
-  margin-top: 14px;
-  padding: 10px 12px;
-  border-radius: 6px;
-  background: var(--el-color-warning-light-9);
-  font-size: 13px;
-}
-
-.cfg-result-block h4 {
-  margin: 0 0 6px;
-  font-size: 13px;
-}
-
-.cfg-result-block p {
-  margin: 4px 0;
-  color: var(--el-text-color-regular);
-}
-
-.cfg-result-block--error {
-  background: var(--el-color-danger-light-9);
 }
 
 .muted {

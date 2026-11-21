@@ -35,11 +35,13 @@ from app.schemas.categories import (
     CategoryStatus,
     CategoryTreeNode,
     CategoryUpdate,
+    EntryMode,
     FormFrequency,
     ResponsibleItem,
     ResponsibleRead,
     ResponsibleUpdate,
 )
+from app.services import category_template_service
 
 MODULE = "archive_category"
 TARGET_TYPE = "archive_category"
@@ -103,6 +105,8 @@ def _to_read(category: ArchiveCategory) -> CategoryRead:
         # DB CHECK 保证取值合法（annual/semester/on_change/first/na）
         form_frequency=cast(FormFrequency, category.form_frequency),
         allowed_extensions=category.allowed_extensions,
+        entry_mode=cast(EntryMode, category.entry_mode),
+        needs_evidence=bool(category.needs_evidence),
         status=category.status,
         sort_order=category.sort_order,
     )
@@ -191,8 +195,16 @@ async def get_category(session: AsyncSession, *, category_id: int) -> CategoryRe
     return _to_read(category)
 
 
+async def get_by_code(session: AsyncSession, code: str) -> ArchiveCategory | None:
+    """按栏目编码取一行（模板下载要拿栏目名做文件名）。"""
+    return await category_repository.get_by_code(session, code.strip().upper())
+
+
 async def build_tree(session: AsyncSession) -> list[CategoryTreeNode]:
     items = await category_repository.list_all(session)
+    # 2026-11-19：模板文件在磁盘上（`backend/templates/category/<code>.docx`），
+    # 每次建树读一次目录即可 —— 80 个文件，比给归档表加一列「有没有模板」更省。
+    template_codes = category_template_service.available_codes()
     nodes: dict[int, CategoryTreeNode] = {
         c.id: CategoryTreeNode(
             id=c.id,
@@ -202,6 +214,9 @@ async def build_tree(session: AsyncSession) -> list[CategoryTreeNode]:
             required=c.required,
             annual_required=c.annual_required,
             form_frequency=cast(FormFrequency, c.form_frequency),
+            entry_mode=cast(EntryMode, c.entry_mode),
+            needs_evidence=bool(c.needs_evidence),
+            has_template=c.code.upper() in template_codes,
             status=c.status,
             sort_order=c.sort_order,
             children=[],
@@ -244,6 +259,8 @@ async def create_category(
         annual_required=payload.annual_required,
         form_frequency=payload.form_frequency,
         allowed_extensions=payload.allowed_extensions,
+        entry_mode=payload.entry_mode,
+        needs_evidence=payload.needs_evidence,
         status=1,
         sort_order=0,
     )

@@ -243,7 +243,7 @@ describe('Phase 201：不碰文件版本那条链', () => {
 
   const source = stripComments(
     readFileSync(
-      new URL('./components/RevisionPdfCompareDialog.vue', import.meta.url).pathname.replace(
+      decodeURIComponent(new URL('./components/RevisionPdfCompareDialog.vue', import.meta.url).pathname).replace(
         /^\/+/,
         '',
       ),

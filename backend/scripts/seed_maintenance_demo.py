@@ -1,15 +1,17 @@
-"""教师端「维护档案」演示数据：5 张演示表 × 8 位教师 = 40 个维护项。
+"""教师端「维护档案」演示数据：3 张演示表 × 9 位教师 = 27 个维护项。
 
 教师工作台 / 档案中心（三页签）完全由 `maintenance_item` 驱动，手工上传的档案
-在教师端不可见 —— 本脚本补齐这条链路，让每位教师名下有 5 项可演示的档案工作：
+在教师端不可见 —— 本脚本补齐这条链路，让每位教师名下有 3 项可演示的档案工作：
 
 | # | 演示表（栏目） | 截止日 | 终态 | 教师看到 |
 | --- | --- | --- | --- | --- |
 | 1 | T01 发展史 | +45 天 | pending | 待维护 |
 | 2 | T11 教师情况统计 | +30 天 | pending | 待维护 |
 | 3 | T18-1 教师任课情况 | +5 天 | pending | 待维护 + 即将到期 |
-| 4 | T26 集体备课记录 | +20 天 | submitted → finalized | 已提交（档案未归档） |
-| 5 | T56 学生奖励记录 | −7 天 | auto_archive_due → finalized | 已归档 |
+
+2026-11-18 用户裁决：「集体备课记录（演示表）」都去掉，随后又确认「学生奖励记录
+（演示表）」也一并去掉 —— 原 T26（+20 天 submitted，档案留草稿「已提交未归档」）与
+T56（−7 天 auto_archive，档案已归档）都从清单移除，不再生成。
 
 幂等：表单按 `form_no` 幂等；维护项由 `create_assignments` 的统一 scope 判重兜底
 （同一教师+表+组织在办则跳过），重复执行安全。
@@ -42,12 +44,13 @@ from app.models.user import User  # noqa: E402
 
 # (form_no, 栏目 code, 表名后缀, 截止偏移天数, 终态动作)
 #   action: pending / submit / archive
+# 2026-11-18 用户裁决：「集体备课记录（演示表）」都去掉（T26），随后又确认
+# 「学生奖励记录（演示表）」也一并去掉（T56）—— 两者从生成清单移除，只留三张
+# pending 演示表。存量残留用 remove_t26_demo_archives.py / remove_t56_demo_archives.py 清。
 FORM_SPECS = [
     ("T01", "T01", "发展史", 45, "pending"),
     ("T11", "T11", "教师情况统计", 30, "pending"),
     ("T18-1", "T18-1", "教师任课情况", 5, "pending"),
-    ("T26", "T26", "集体备课记录", 20, "submit"),
-    ("T56", "T56", "学生奖励记录", -7, "archive"),
 ]
 
 # 每张表的示例字段：(key, label, field_type)
@@ -60,9 +63,13 @@ SAMPLE_FIELDS = [
 
 
 async def demo_teacher_users(session) -> list[User]:
-    from scripts.demo_accounts import TEACHERS
+    from scripts.demo_accounts import ARCHIVE_EXCLUDED_ROOM_CODES, TEACHERS
 
-    usernames = [item.username for item in TEACHERS]
+    usernames = [
+        item.username
+        for item in TEACHERS
+        if item.room not in ARCHIVE_EXCLUDED_ROOM_CODES  # 暂不设置档案的教研室跳过
+    ]
     rows = (
         await session.scalars(
             select(User).where(User.username.in_(usernames), User.deleted_at.is_(None))

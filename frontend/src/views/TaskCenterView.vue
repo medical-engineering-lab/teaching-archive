@@ -4,11 +4,14 @@
  *
  * ```text
  * 项目中心
- *   ├─ 项目档案       —— 学院 / 教研室共用工作台（ProjectArchiveBoard）：
- *   │                    左栏「我发布的项目档案」+ 右栏「学院的项目档案」，
+ *   ├─ 项目档案       —— **学院 / 超管**（ProjectArchiveBoard / CollegeProjectPanel）：
  *   │                    新增 / 撤销 / 编辑 / 变更人员 / 配置 / 查看（Phase 50 需求）。
- *   ├─ 维护档案配置   —— 学院 / 教研室共用（MaintenanceConfigPanel，教师端不出现）：
- *   │                    学院配**本院教研室管理员**、教研室配**本室教师**（Phase 53）。
+ *   │                    ⚠️ 2026-11-20 用户裁决：**教研室主任不再有这个页签**。
+ *   ├─ 当期档案       —— 教研室 / 学院 / 超管：**当前学年全部档案的进展** + 逐条催办
+ *   │                    （`CurrentYearArchivesPanel`；范围由后端 `data_scope` 决定）。
+ *   ├─ 维护档案配置   —— **仅学院**（MaintenanceConfigPanel 配本院教研室管理员，Phase 53）。
+ *   │                    ⚠️ 2026-11-20 用户裁决：教研室那一路撤掉（该能力已在档案中心
+ *   │                    「分配 / 批量分配」里实现，见 Phase 226/227）。
  *   ├─ 我维护的档案   —— 学院 / 教研室管理员配**自己**的维护档案（MyMaintenancePanel，
  *   │                    Phase 53；与「维护档案配置」严格分离，没有任何人员选择）。
  *   └─ 待我审核       —— 只审**项目档案**的最终成果（维护档案免审直通，不进这里）。
@@ -48,6 +51,7 @@ import FormRenderer from '@/components/FormRenderer.vue'
 // Phase 50：项目档案统一工作台（列表：撤销 / 改派 / 查看）
 // Phase 52：学院不再用「项目下发」界面，统一走「新增项目档案」直建（ProjectDispatchPanel 下线）
 import ProjectArchiveBoard from '@/components/ProjectArchiveBoard.vue'
+import CurrentYearArchivesPanel from '@/components/CurrentYearArchivesPanel.vue'
 // Phase 55：学院项目档案 = 项目下发 + 项目进度（教研室/超管仍用 ProjectArchiveBoard）
 import CollegeProjectPanel from '@/components/CollegeProjectPanel.vue'
 // Phase 43：维护档案配置（学院：本院教研室管理员 / 教研室：本室教师；教师端不出现）
@@ -78,6 +82,11 @@ const canProjectView = computed(() => authStore.hasPermission('maintenance:proje
  * 教师端不出现（教师走档案中心的「我的档案」）。
  */
 const isAdmin = computed(() => isCollege.value || isDepartment.value)
+/**
+ * 2026-11-20 用户裁决：**当期档案**页签给三个管理角色看（教研室主任 / 院系管理员 / 超管），
+ * 范围由后端数据范围决定（本室 / 本院 / 全部），前端不额外筛。
+ */
+const canCurrentYear = computed(() => isAdmin.value || authStore.profile.isSuper === true)
 const canSelfMaintain = computed(
   () => isAdmin.value && authStore.hasPermission('maintenance:self:view'),
 )
@@ -142,9 +151,7 @@ const arrived = reactive({
 
 const userId = computed(() => authStore.profile.id)
 const isProjectTab = computed(() => tab.value === 'projects')
-const isConfigTab = computed(() =>
-  ['maintenance-config', 'maintenance-config-dept'].includes(tab.value),
-)
+const isConfigTab = computed(() => tab.value === 'maintenance-config')
 
 /** 当前是否「正看着某个判定用页签」（看着就不点亮，直接把数据并入已看）。 */
 function isViewing(key: (typeof NEW)[keyof typeof NEW]): boolean {
@@ -262,19 +269,42 @@ const requestedTab = typeof route.query.tab === 'string' ? route.query.tab : ''
  * Phase 52：学院不再用「项目下发」界面（整改.docx）——dispatch 并入旧页签名，
  * 与 progress/mine/config/maintenance 一起落到「项目档案」列表页。
  */
+const LEGACY_TABS: Record<string, string> = {
+  dispatch: 'projects',
+  progress: 'projects',
+  mine: 'projects',
+  config: 'maintenance-config',
+  maintenance: 'maintenance-config',
+}
+
+/** 本账号落不到指定页签时的兜底（2026-11-20：教研室主任没有 projects / maintenance-config）。 */
+function firstAvailableTab(): string {
+  if (canProjectView.value && !isDepartment.value) return 'projects'
+  // 教研室主任没有项目档案，落地页就是「当期档案」（Progress 一目了然）
+  if (canCurrentYear.value) return 'current-year'
+  if (canSelfMaintain.value) return 'my-maintenance'
+  return 'review'
+}
+
+/**
+ * 初始页签。
+ *
+ * ⚠️ 2026-11-20 用户裁决：教研室主任不再有「项目档案」「维护档案配置」两个页签
+ * ⇒ 旧深链（`?tab=projects|maintenance-config|dispatch|config|...`）对这类账号必须落到
+ * 一个**真实存在**的页签，否则 `v-model` 指向不存在的 pane，页面会是一片空白。
+ */
 const tab = ref<string>(
-  ['projects', 'maintenance-config', 'maintenance-config-dept', 'my-maintenance', 'review'].includes(
-    requestedTab,
-  )
-    ? requestedTab
-    : ['dispatch', 'progress', 'mine', 'config', 'maintenance'].includes(requestedTab) &&
-        canProjectView.value
-      ? 'projects'
-      : canProjectView.value
-        ? 'projects'
-        : canSelfMaintain.value
-          ? 'my-maintenance'
-          : 'review',
+  (() => {
+    const wanted = LEGACY_TABS[requestedTab] ?? requestedTab
+    if (wanted === 'projects' && canProjectView.value && !isDepartment.value) return 'projects'
+    if (wanted === 'maintenance-config' && isCollege.value && canProjectView.value) {
+      return 'maintenance-config'
+    }
+    if (wanted === 'current-year' && canCurrentYear.value) return 'current-year'
+    if (wanted === 'my-maintenance' && canSelfMaintain.value) return 'my-maintenance'
+    if (wanted === 'review') return 'review'
+    return firstAvailableTab()
+  })(),
 )
 /** 待我审核：数据来自「我的任务」（服务端已按审核授权收口）。 */
 const reviewArchives = ref<ArchiveRow[]>([])
@@ -396,7 +426,7 @@ function handleOfTab(name: string): TabHandle | null {
   if (name === 'review') return reviewQuery
   if (name === 'projects') return projectsAction
   if (name === 'my-maintenance') return myMaintenanceAction
-  if (name === 'maintenance-config' || name === 'maintenance-config-dept') return configAction
+  if (name === 'maintenance-config') return configAction
   return null
 }
 
@@ -445,9 +475,10 @@ async function refreshTab(name: string): Promise<void> {
 /** 当前账号可用的页签（与模板里的 `v-if` 同源判断）。 */
 const availableTabs = computed<string[]>(() => {
   const names: string[] = []
-  if (canProjectView.value) names.push('projects')
+  // 2026-11-20 用户裁决：教研室主任既没有「项目档案」，也没有「维护档案配置」
+  if (canProjectView.value && !isDepartment.value) names.push('projects')
+  if (canCurrentYear.value) names.push('current-year')
   if (isCollege.value && canProjectView.value) names.push('maintenance-config')
-  if (isDepartment.value && canProjectView.value) names.push('maintenance-config-dept')
   if (canSelfMaintain.value) names.push('my-maintenance')
   if (canArchiveReview.value) names.push('review')
   return names
@@ -635,14 +666,6 @@ const isDeleteReview = computed(
 const isSubmitReview = computed(
   () => !isAmendReview.value && !isDeleteReview.value,
 )
-/**
- * 本次提交里**是否有在线表格材料**（Phase 155）。
- *
- * 「查看本次提交的材料」打开的对比弹窗只渲染**表格**内容；纯文件材料的提交
- * （`ATTACHMENT_ONLY` / 只传了 Word）进去必然是空的 —— 以前会弹一句
- * 「没有可展示的表格内容」，用户以为坏了。现在没有表格材料就不显示该按钮。
- */
-const hasFormMaterial = computed(() => reviewMaterials.value.some((row) => row.material_type === 'FORM'))
 /** 对比弹窗标题：按 `review_kind` 说人话（Phase 155）。 */
 const compareDialogTitle = computed(() => {
   const kind = archiveReviewTarget.value?.review_kind
@@ -792,13 +815,59 @@ async function loadReviewMaterials(archiveId: number): Promise<void> {
   }
 }
 
+/**
+ * 审核弹窗里**直接内联**的填报内容（2026-11-20 用户口径）。
+ *
+ * 用户截图原话：「提交之后审核界面两个查看是重复的，可以直接文档的内容省略查看步骤」。
+ * 原来材料行「查看填报内容」和区块标题「查看表格材料」打开的是**同一个**对比弹窗，
+ * 而那个弹窗的右栏就是这段只读内容 —— 于是审核人要「点两次才看到内容」。
+ * 现在内容直接铺在材料行下面，对比弹窗只留给**真的有原件可比**的场景（归档后修改）。
+ *
+ * 配对口径与对比弹窗**完全一致**（都走 `findReviewMaterialForInstance`），
+ * 别再各写一套「按数组顺序猜」的匹配。
+ */
+const reviewFormInstances = ref<FormInstance[]>([])
+const reviewFormInstancesLoading = ref(false)
+
+async function loadReviewFormInstances(archiveId: number, onlyChanged: boolean): Promise<void> {
+  reviewFormInstancesLoading.value = true
+  try {
+    reviewFormInstances.value = await listArchiveReviewFormInstances(archiveId, onlyChanged)
+  } catch {
+    // 内容加载失败不阻断审核：材料行会退回「查看填报内容」按钮
+    reviewFormInstances.value = []
+  } finally {
+    reviewFormInstancesLoading.value = false
+  }
+}
+
+/** 材料行 → 它的填报实例（内含只读渲染要的 `fields` / `content` / `form.form_type`）。 */
+const reviewInlineForms = computed(() => {
+  const map = new Map<number, FormInstance>()
+  for (const instance of reviewFormInstances.value) {
+    const material = findReviewMaterialForInstance(instance)
+    if (material) map.set(material.material_id, instance)
+  }
+  return map
+})
+
+function inlineFormFor(row: ReviewMaterialRow): FormInstance | null {
+  if (row.material_type !== 'FORM') return null
+  return reviewInlineForms.value.get(row.material_id) ?? null
+}
+
 async function openArchiveReview(item: ArchiveRow): Promise<void> {
   archiveReviewTarget.value = item
   archiveReviewAction.value = 'approve'
   archiveRejectReason.value = ''
   reviewMaterials.value = []
+  reviewFormInstances.value = []
   archiveReviewVisible.value = true
   await loadReviewMaterials(item.id)
+  // 没有表格材料（纯文件 / 删除申请）就不必拉实例
+  if (reviewMaterials.value.some((row) => row.material_type === 'FORM')) {
+    await loadReviewFormInstances(item.id, item.review_kind !== 'ARCHIVE_SUBMIT')
+  }
 }
 
 /**
@@ -1029,7 +1098,7 @@ onBeforeUnmount(() => {
   <div class="tams-page">
     <el-card shadow="never" class="tams-card">
       <el-tabs v-model="tab" @tab-change="onTabChange">
-        <el-tab-pane v-if="canProjectView" name="projects">
+        <el-tab-pane v-if="canProjectView && !isDepartment" name="projects">
           <template #label>
             <!--
               Phase 158：**不再是数字**，只一个小圆点 ——「有自上次查看后新出现的东西」。
@@ -1056,6 +1125,19 @@ onBeforeUnmount(() => {
           />
         </el-tab-pane>
 
+        <!-- ------------------------------------------------- 当期档案（Phase 233） -->
+        <!--
+          2026-11-20 用户裁决：教研室主任 / 院系管理员 / 超管在「当期档案」里看到
+          **当前学年全部档案的进展**，范围各不同（本室 / 本院 / 全部，由后端 `data_scope` 收口），
+          并保留逐条与按教研室的「催办」（原来在维护档案配置里）。
+        -->
+        <el-tab-pane v-if="canCurrentYear" name="current-year">
+          <template #label>
+            <span class="tab-label">当期档案</span>
+          </template>
+          <CurrentYearArchivesPanel />
+        </el-tab-pane>
+
         <!-- -------------------------------------------------- 待我审核（项目档案） -->
         <!--
           Phase 43：**维护档案配置** —— 学院（本院教研室/教师）与教研室（本室教师）
@@ -1071,22 +1153,13 @@ onBeforeUnmount(() => {
           </template>
           <MaintenanceConfigPanel ref="maintenanceConfigRef" @dot-state="onConfigDotState" />
         </el-tab-pane>
-        <el-tab-pane v-if="isDepartment && canProjectView" name="maintenance-config-dept">
-          <template #label>
-            <span class="tab-label">
-              维护档案配置
-              <TabDot :show="dots.maintenanceConfig" />
-            </span>
-          </template>
-          <MaintenanceConfigPanel ref="maintenanceConfigRef" @dot-state="onConfigDotState" />
-        </el-tab-pane>
 
-        <!-- ---------------------- Phase 53：我维护的档案（只管自己，不配下级） -->
+        <!-- ---------------------- Phase 53：维护档案（只管自己，不配下级） -->
         <el-tab-pane v-if="canSelfMaintain" name="my-maintenance">
           <template #label>
             <!-- Phase 158：新分配 / 新建的维护档案 → 小圆点；进入即灭 -->
             <span class="tab-label">
-              我维护的档案
+              维护档案
               <TabDot :show="dots.myMaintenance" />
             </span>
           </template>
@@ -1159,7 +1232,8 @@ onBeforeUnmount(() => {
     <!-- Phase 154 §4：审核弹窗**一屏完成** —— 头部信息 + 本次变更摘要 + 材料清单 + 审核结论。
          不再有独立的「档案文件」区块（它对文件材料 / 维护档案经常是空的，
          审核人根本看不到「本次审什么」）。 -->
-    <AppFormDialog v-model="archiveReviewVisible" title="审核" width="900px">
+    <!-- 宽度 1080px（2026-11-20）：填报内容内联后 900px 装不下 8 列的表，右侧「毕业生数」会被藏进横向滚动 -->
+    <AppFormDialog v-model="archiveReviewVisible" title="审核" width="1080px">
       <div class="review-dialog">
         <!-- 头部：类型 / 档案 / 提交人 / 提交时间 -->
         <div class="review-head">
@@ -1264,20 +1338,15 @@ onBeforeUnmount(() => {
         <!--
           材料清单（Phase 202）：删除 / 新增 / 修改**分块**，每行显示**材料身份**
           （材料名 · 材料编号 · 归属人 · 原表 · 内容版本）—— 表单名只作「原表」，不冒充材料名。
+
+          2026-11-20 用户口径：「审核界面两个查看是重复的，可以直接文档的内容省略查看步骤」——
+          区块标题旁的「查看表格材料 / 查看本次修改」已删除，填报内容**内联**在材料行下方。
         -->
         <section v-else class="review-block">
           <div class="review-block-title">
             <span>{{ isSubmitReview ? '本次提交材料' : '本次变更材料' }}</span>
-            <el-button
-              v-if="hasFormMaterial && !isDeleteReview"
-              link
-              type="primary"
-              @click="openArchiveCompare"
-            >
-              {{ isSubmitReview ? '查看表格材料' : '查看本次修改' }}
-            </el-button>
           </div>
-          <div v-loading="reviewMaterialsLoading" class="review-materials">
+          <div v-loading="reviewMaterialsLoading || reviewFormInstancesLoading" class="review-materials">
             <div
               v-for="group in reviewMaterialGroups"
               :id="`review-material-group-${group.key}`"
@@ -1292,6 +1361,7 @@ onBeforeUnmount(() => {
                 class="review-material-row"
                 :class="{ 'is-deleted': row.change_type === 'DELETED' }"
               >
+                <div class="review-material-line">
                 <div class="review-material-main">
                   <div class="review-material-head">
                     <el-tag size="small" :type="row.material_type === 'FILE' ? 'info' : 'success'">
@@ -1335,16 +1405,7 @@ onBeforeUnmount(() => {
                   </div>
                 </div>
                 <span class="review-material-acts">
-                  <el-button
-                    v-if="row.material_type === 'FORM'"
-                    link
-                    type="primary"
-                    size="small"
-                    @click="openArchiveCompare"
-                  >
-                    {{ row.change_type === 'DELETED' ? '查看删除前填报内容' : '查看填报内容' }}
-                  </el-button>
-                  <template v-else>
+                  <template v-if="row.material_type !== 'FORM'">
                     <el-tooltip
                       :disabled="row.preview_available"
                       content="该类型不支持在线预览，请下载"
@@ -1372,6 +1433,33 @@ onBeforeUnmount(() => {
                     </el-button>
                   </template>
                 </span>
+                </div>
+                <!--
+                  表格材料：填报内容直接铺在这里（2026-11-20 用户口径「省略查看步骤」）。
+                  取不到实例（如删除材料没有当前实例）时，才退回「查看填报内容」按钮。
+                -->
+                <div v-if="row.material_type === 'FORM'" class="review-material-form">
+                  <div
+                    v-if="inlineFormFor(row)"
+                    class="review-material-form-body"
+                  >
+                    <FormRenderer
+                      :fields="inlineFormFor(row)!.fields"
+                      :form-type="inlineFormFor(row)!.form.form_type"
+                      :model-value="inlineFormFor(row)!.content"
+                      :editable="false"
+                    />
+                  </div>
+                  <el-button
+                    v-else
+                    link
+                    type="primary"
+                    size="small"
+                    @click="openArchiveCompare"
+                  >
+                    {{ row.change_type === 'DELETED' ? '查看删除前填报内容' : '查看填报内容' }}
+                  </el-button>
+                </div>
               </div>
             </div>
             <el-empty
@@ -1457,7 +1545,7 @@ onBeforeUnmount(() => {
                   <el-empty
                     :description="
                       block.originalLoading
-                        ? '原件渲染中…（首次约 5 秒）'
+                        ? '原件渲染中…（首次需转换）'
                         : block.originalPending || '原件尚未加载'
                     "
                     :image-size="60"
@@ -1672,12 +1760,30 @@ onBeforeUnmount(() => {
 }
 
 .review-material-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 10px;
   padding: 8px 4px;
   border-bottom: 1px dashed var(--el-border-color-lighter);
   font-size: 13px;
+}
+
+/* 材料身份那一行（原 flex 布局搬到这一层，好让内联内容独占整行宽度） */
+.review-material-line {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+}
+
+/* 内联填报内容：弹窗只有 900px，长表给一块自带滚动的底板，别把审核按钮顶出屏幕 */
+.review-material-form {
+  margin: 6px 0 2px;
+}
+
+.review-material-form-body {
+  max-height: 320px;
+  overflow: auto;
+  padding: 8px 10px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 4px;
+  background: var(--el-fill-color-lighter);
 }
 
 .review-material-row:last-child {

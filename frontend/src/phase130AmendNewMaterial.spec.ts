@@ -4,8 +4,9 @@
  * 覆盖（对应交办的前端断言，**正反成对**）：
  * g) `review_kind=ARCHIVE_AMEND_DRAFT` → 详情 tag / 列表状态列显示「修改中」；材料清单顶部
  *    给出「本档案有未提交的修改」提示；
- * h) 有表档案下**两种建材料入口都还在**（绑表新建 + 上传文件建材料）；填报页有「任务附件」
- *    —— **反向钉**：谁再把入口砍掉，本文件必红。
+ * h) Phase 130 §B1 曾把两种建材料方式合并进材料清单的 `+ 新增材料 ▾`；**Phase 240 用户裁决
+ *    该入口与行内「上传文件」重复 → 整体下线**，本文件对应小节改为反向守卫
+ *    （谁再把下拉 / 隐藏 file input 加回来，本文件必红）。
  *
  * ⚠️ 源码审查断言前**必须先剥注释**（JSDoc 会文档化端点 / 符号，裸断言必误挂）。
  */
@@ -20,7 +21,7 @@ import {
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -57,9 +58,16 @@ describe('Phase 130 §A5 「修改中」显式化', () => {
     expect(view).toContain('statusText(row.status, row.review_kind)')
   })
 
-  it('概览卡片 tag 同样读 review_kind', () => {
-    const view = source('./components/ArchiveOverviewTab.vue')
-    expect(view).toContain('archiveStatusTextWithAmend(detail.status, detail.review_kind)')
+  /**
+   * 2026-11-18：概览表砍到「名称 + 编号」两行，状态 tag **整体迁到抽屉顶部** ——
+   * 所以这条从「概览里有」翻转为「概览里没有、抽屉头部有」，保证状态没有被精简掉。
+   */
+  it('概览里的状态 tag 已迁到抽屉头部，且仍读 review_kind', () => {
+    const overview = source('./components/ArchiveOverviewTab.vue')
+    expect(overview).not.toContain('archiveStatusTextWithAmend')
+
+    const drawer = source('./components/ArchiveDetailDrawer.vue')
+    expect(drawer).toContain('archiveStatusTextWithAmend(detail.status, detail.review_kind)')
   })
 
   it('材料清单顶部给出「本档案有未提交的修改」（读后端 review_kind）', () => {
@@ -69,27 +77,32 @@ describe('Phase 130 §A5 「修改中」显式化', () => {
   })
 })
 
-describe('Phase 130 §B1 材料清单：一个入口、两种建材料方式', () => {
-  it('下拉两项都在（绑表新建 + 上传文件建材料）—— 能力不丢', () => {
-    expect(entryContent).toContain('新建空白材料（绑表）')
-    expect(entryContent).toContain('上传文件建材料')
-    expect(entryContent).toContain('onAddMaterialCommand')
+/**
+ * Phase 130 §B1 把「绑表新建 + 上传文件建材料」合并成一个 `+ 新增材料 ▾` 下拉；
+ * **Phase 240** 用户裁决该入口与行内「上传文件」重复 → **整体下线**。
+ * 本节从「能力不丢」翻转为「入口不得回归 + 上传能力仍在行内」。
+ */
+describe('Phase 240 推翻 Phase 130 §B1：「+ 新增材料 ▾」入口整体下线', () => {
+  it('下拉项 / 分发器 / 隐藏 file input 全部不再存在', () => {
+    expect(entryContent).not.toContain('新建空白材料（绑表）')
+    expect(entryContent).not.toContain('上传文件建材料')
+    expect(entryContent).not.toContain('onAddMaterialCommand')
+    expect(entryContent).not.toContain('materialUploadRef')
+    expect(entryContent).not.toContain(':on-change="onUploadMaterial"')
+    expect(entryContent).not.toContain('attachmentOnly')
+    expect(entryContent).not.toContain('allowAddEntry')
   })
 
-  it('「新建空白材料」项**仅**无表档案隐藏；「上传文件建材料」项恒在', () => {
-    expect(entryContent).toContain('v-if="!attachmentOnly" command="form"')
-    // ⚠️ 反向钉：Phase 121 那个「只在仅附件档案出现」的写法不得回归
-    expect(entryContent).not.toContain('canAddEntry && attachmentOnly')
+  it('建材料类 API 不再被本组件调用（前端零入口）', () => {
+    expect(entryContent).not.toContain('uploadArchiveEntry(')
+    expect(entryContent).not.toContain('addArchiveEntry(')
+    expect(entryContent).not.toContain('submitAdd')
   })
 
-  it('上传链没有被新写 —— 仍复用 onUploadMaterial（只是触发方式换成下拉项）', () => {
-    expect(entryContent).toContain(':on-change="onUploadMaterial"')
-    expect(entryContent).toContain('materialUploadRef')
-    // 隐藏 file input 的程序化触发（换行排版无关，分两段断言）
-    expect(entryContent).toContain('querySelector<HTMLInputElement>(')
-    expect(entryContent).toContain(`'input[type="file"]'`)
-    // 反向钉：上传链没被另写一套（不新调用别处接口）
-    expect(entryContent).toContain('uploadArchiveEntry(')
+  it('上传能力没丢 —— 收敛到行内「上传文件」（原地挂正文、不新建材料）', () => {
+    expect(entryContent).toContain('triggerReplaceFile(row)')
+    expect(entryContent).toContain('async function onReplaceFile(')
+    expect(entryContent).toContain('replaceMaterialFile(')
   })
 })
 

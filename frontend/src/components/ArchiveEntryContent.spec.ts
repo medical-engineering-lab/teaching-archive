@@ -365,8 +365,11 @@ const STUBS = {
 }
 
 /**
- * Phase 105 §三：本组件新增 `useAuthStore()`（代负责人上传的权限判定）→
- * **挂载前必须装 Pinia**，否则 `useAuthStore()` 直接抛错（所有用例一起红）。
+ * Phase 105 §三：本组件曾新增 `useAuthStore()`（代负责人上传的权限判定）→
+ * 挂载前必须装 Pinia，否则 `useAuthStore()` 直接抛错（所有用例一起红）。
+ *
+ * **Phase 240**：代传 / 新增材料入口下线后组件已不再 `useAuthStore()`，Pinia 仍然装上
+ * （内层可能再引入 store，装着的成本为零）。
  */
 const pinia = createPinia()
 setActivePinia(pinia)
@@ -384,16 +387,10 @@ type AnyRow = Record<string, unknown>
 interface ContentVm {
   entries: Array<{ entry_id: number; year: number; can_edit: boolean; can_submit: boolean }>
   detail: Record<string, unknown> | null
-  canAddEntry: boolean
   canEdit: boolean
   readonlyHintText: string | null
-  addVisible: boolean
   renameVisible: boolean
   renameForm: { title: string }
-  openAdd: () => void
-  /** Phase 130 §B1：`+ 新增材料 ▾` 下拉的分发器（`form` → 新建弹窗；`upload` → 触发隐藏 file input）。 */
-  onAddMaterialCommand: (command: string) => void
-  submitAdd: () => Promise<void>
   openRename: (row: AnyRow) => void
   /** Phase 170：材料显示名 —— title → entry_no → 材料 #id。 */
   materialName: (entry: AnyRow) => string
@@ -479,7 +476,8 @@ describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
     await flushPromises()
     expect(mocks.listEntries).toHaveBeenCalledWith(151)
     expect(vmOf(wrapper).entries.map((e) => e.year)).toEqual([2026, 2027, 2026])
-    expect(vmOf(wrapper).canAddEntry).toBe(false)
+    // Phase 240：能力位 `can_add_entry` 已无 UI 消费点 —— 退化后照样只有只读的列表
+    expect(actionTexts(wrapper).some((text) => text.includes('新增材料'))).toBe(false)
   })
 
   it('Phase 72：材料列表渲染多份材料（无年度 radio / 「共 N 个年度」提示）', async () => {
@@ -889,10 +887,17 @@ describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
       '该材料还没填写内容。待材料归属人填写保存后即可预览。',
     )
 
-    // ⓒ 无表（文件材料还没上传）→ 指到「+ 新增材料 → 上传文件建材料」
+    // ⓒ 无表（文件材料还没上传）+ 本人可编辑 → 指到**行内**「上传文件」
+    //    （Phase 240：「+ 新增材料 ▾」入口已下线，文案随之改指向真实存在的按钮）
+    await vmOf(wrapper).onPreview({ ...base, form_id: null, can_edit: true })
+    expect(warn).toHaveBeenLastCalledWith(
+      '该材料还没有上传文件。点该行的「上传文件」上传后即可预览。',
+    )
+
+    // ⓓ 无表 + 不可编辑（看别人的材料）→ 不许指一个点不到的按钮
     await vmOf(wrapper).onPreview({ ...base, form_id: null, can_edit: false })
     expect(warn).toHaveBeenLastCalledWith(
-      '该材料还没有上传文件。点「+ 新增材料 → 上传文件建材料」上传后即可预览。',
+      '该材料还没有上传文件。待材料归属人上传文件后即可预览。',
     )
 
     warn.mockRestore()
@@ -1301,54 +1306,71 @@ describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
     expect(texts.some((text) => text.includes('关联维护配置已转至'))).toBe(false)
   })
 
-  it('Phase 75 §2.2：教师端（can_add_entry=false）看不到「新增材料」', async () => {
+  /* ---------------------------------------------------------------------------
+   * Phase 240：「+ 新增材料 ▾」入口整体下线（用户裁决：与行内「上传文件」重复）
+   * ------------------------------------------------------------------------- */
+
+  it('Phase 240：头部**不再**渲染「+ 新增材料」下拉与隐藏的 el-upload', async () => {
+    // ensure 仍下发 can_add_entry=true（后端能力位不动），界面也**不认**它
     mocks.ensure.mockImplementation(async () => ({
       ...mocks.ensureResult(),
-      capabilities: { can_add_entry: false, can_ensure: true },
+      capabilities: { can_add_entry: true, can_ensure: true },
     }))
     const wrapper = factory()
     await flushPromises()
-    expect(vmOf(wrapper).canAddEntry).toBe(false)
     const buttons = actionTexts(wrapper)
     expect(buttons.some((text) => text.includes('新增材料'))).toBe(false)
+    expect(buttons.some((text) => text.includes('上传文件建材料'))).toBe(false)
+    expect(wrapper.find('.material-actions .el-upload').exists()).toBe(false)
+    expect(wrapper.find('.material-actions .el-dropdown').exists()).toBe(false)
   })
 
-  it('Phase 75 §2.2 / Phase 130 §B1：负责人（can_add_entry=true）显示「+ 新增材料 ▾」，选下拉项才开新增弹窗', async () => {
+  it('Phase 240：新建材料弹窗与提交函数一并下线（`add_archive_entry` 前端零调用）', async () => {
     const wrapper = factory()
     await flushPromises()
-    expect(vmOf(wrapper).canAddEntry).toBe(true)
-    const addBtn = wrapper.findAll('button').find((b) => b.text().includes('新增材料'))
-    expect(addBtn).toBeTruthy()
-    expect(vmOf(wrapper).addVisible).toBe(false)
-    // Phase 130 §B1（甲）：两个入口合并成一个下拉 —— 点按钮**不再**直接开弹窗，
-    // 由下拉项「新建空白材料（绑表）」派发 `openAdd()`。下拉弹层懒渲染（未展开不在 DOM），
-    // 故这里直接调分发器，等价于点该下拉项。
-    vmOf(wrapper).onAddMaterialCommand('form')
-    await flushPromises()
-    expect(vmOf(wrapper).addVisible).toBe(true)
+    const vm = wrapper.vm as unknown as Record<string, unknown>
+    for (const key of [
+      'canAddEntry',
+      'allowAddEntry',
+      'addVisible',
+      'addForm',
+      'openAdd',
+      'submitAdd',
+      'onAddMaterialCommand',
+      'onUploadMaterial',
+      'attachmentOnly',
+    ]) {
+      expect(vm[key]).toBeUndefined()
+    }
+    expect(mocks.addEntry).not.toHaveBeenCalled()
   })
 
-  it('Phase 76 §2.4：新增弹窗**没有选表下拉**（一个档案只配一张表，提交时自动带入）', async () => {
+  it('Phase 240：空态文案不再引导「点 + 新增材料开始」', async () => {
+    mocks.ensure.mockImplementation(async () => ({ ...mocks.ensureResult(), entries: [] }))
     const wrapper = factory()
     await flushPromises()
-    const addBtn = wrapper.findAll('button').find((b) => b.text().includes('新增材料'))
-    await addBtn?.trigger('click')
-    await flushPromises()
-    expect(wrapper.find('.el-select').exists()).toBe(false)
-    expect(wrapper.text()).toContain('材料名')
-    expect(wrapper.text()).toContain('自动带上该档案配置的在线表格')
+    const text = wrapper.text()
+    expect(text).toContain('尚无材料（由系统按任务自动生成）')
+    expect(text).not.toContain('点「+ 新增材料」开始')
   })
 
-  it('Phase 92 §D：新增材料成功后 emit changed（抽屉刷新信号，沿用附件/历史页签口径）', async () => {
+  it('Phase 240：「下载空白表模板」保留（头部唯一剩余的入口）', async () => {
+    const wrapper = factory({ hasTemplate: true, categoryCode: 'T02' })
+    await flushPromises()
+    const btn = wrapper
+      .findAll('.material-actions button')
+      .find((b) => b.text().includes('下载空白表模板'))
+    expect(btn).toBeTruthy()
+  })
+
+  it('Phase 240：文件材料的上传入口只剩**行内**「上传文件」（且只对空材料出现）', async () => {
     const wrapper = factory()
     await flushPromises()
-    const addBtn = wrapper.findAll('button').find((b) => b.text().includes('新增材料'))
-    await addBtn?.trigger('click')
-    await flushPromises()
-    await vmOf(wrapper).submitAdd()
-    await flushPromises()
-    expect(mocks.addEntry).toHaveBeenCalledWith(151, { title: null })
-    expect(wrapper.emitted('changed')).toHaveLength(1)
+    // 701 是有表材料（form_id=22，无附件）→ 行内不出「上传文件」
+    // 702 是文件材料且有文件 → Phase 161 起也不出
+    expect(
+      wrapper.findAll('.material-table button').some((b) => b.text().includes('上传文件')),
+    ).toBe(false)
   })
 })
 

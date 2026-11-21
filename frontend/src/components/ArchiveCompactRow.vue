@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+
+import { stripLedgerPrefix } from '@/utils/archiveName'
+
 /**
  * Phase 152（2026-10-17 用户裁决）：**档案列表统一卡片行**。
  *
@@ -74,6 +78,13 @@ const emit = defineEmits<{
   action: [key: string]
 }>()
 
+/**
+ * 展示用名称：去掉自动生成的「台账-」前缀（2026-11-19 用户反馈）。
+ * 四个页面共用本组件，所以在组件内统一清洗一次，宿主不用各自处理；
+ * 只影响渲染，`props.name` 与后端数据保持原样。
+ */
+const displayName = computed(() => stripLedgerPrefix(props.name))
+
 function onOpen(): void {
   if (!props.clickable) return
   emit('open')
@@ -124,7 +135,7 @@ function onCheckboxChange(value: unknown): void {
         <el-checkbox
           v-if="selectable"
           :model-value="selected"
-          :aria-label="`选择 ${name}`"
+          :aria-label="`选择 ${displayName}`"
           @change="onCheckboxChange"
         />
       </slot>
@@ -133,7 +144,7 @@ function onCheckboxChange(value: unknown): void {
     <div class="archive-row__body">
       <div class="archive-row__title">
         <el-tag v-if="typeLabel" size="small" effect="plain" :type="typeTag">{{ typeLabel }}</el-tag>
-        <span class="archive-row__name" :title="name">{{ name }}</span>
+        <span class="archive-row__name" :title="displayName">{{ displayName }}</span>
         <slot name="detailExtra" />
       </div>
       <div v-if="metaItems.length || $slots.meta" class="archive-row__meta">

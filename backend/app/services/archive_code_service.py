@@ -65,9 +65,36 @@ _ROMAN = (
     "XVIII",
     "XIX",
     "XX",
+    "XXI",
+    "XXII",
+    "XXIII",
+    "XXIV",
+    "XXV",
+    "XXVI",
+    "XXVII",
+    "XXVIII",
+    "XXIX",
+    "XXX",
+    "XXXI",
+    "XXXII",
+    "XXXIII",
+    "XXXIV",
+    "XXXV",
+    "XXXVI",
+    "XXXVII",
+    "XXXVIII",
+    "XXXIX",
+    "XL",
 )
 
-MAX_SUFFIX_TRIES = 20
+#: 同一编号前缀最多追加多少个 `.I/.II/…` 后缀。
+#:
+#: 原值 20（I–XX）。2026-11-18 提到 40：院系级台账（`department_id = college_id`，
+#: 负责人固定为学院管理员）要覆盖 81 个叶栏目，而 **S4 主题下就有 26 个叶栏目** ——
+#: 同一人 × 同一主题 × 同一学年需要 26 个槽位，20 不够。教研室台账不受影响
+#: （负责人平摊给本室 5–6 位教师，每桶只有 4–6 个）。
+#: 这个上限的本意是「别无限追加」，不是「业务上最多 20 份」，放宽不改变语义。
+MAX_SUFFIX_TRIES = 40
 
 # 编号种类：M = 维护档案，P = 项目档案
 KIND_MAINTENANCE = "M"

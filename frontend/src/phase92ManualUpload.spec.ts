@@ -22,7 +22,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -94,7 +94,7 @@ describe('Phase 92 §G：手动上传 = 只建档（必须选表）', () => {
 describe('Phase 92 §2：档案文件区块（Phase 154 起整体下线）', () => {
   it('旧组件 `ArchiveFileVersions.vue` 与「看不到材料」的旧弹窗都不在了', () => {
     for (const rel of ['./components/ArchiveFileVersions.vue', './components/ArchiveDetailDialog.vue']) {
-      const path = new URL(rel, import.meta.url).pathname
+      const path = decodeURIComponent(new URL(rel, import.meta.url).pathname)
       expect(existsSync(path.replace(/^\/+/, '')), `${rel} 应已删除`).toBe(false)
     }
   })
@@ -108,7 +108,7 @@ describe('Phase 92 §2：档案文件区块（Phase 154 起整体下线）', () 
   })
 
   it('附件页签组件已删除（不是只读保留）', () => {
-    const path = new URL('./components/ArchiveAttachmentsTab.vue', import.meta.url).pathname
+    const path = decodeURIComponent(new URL('./components/ArchiveAttachmentsTab.vue', import.meta.url).pathname)
     expect(existsSync(path.replace(/^\/+/, ''))).toBe(false)
   })
 })

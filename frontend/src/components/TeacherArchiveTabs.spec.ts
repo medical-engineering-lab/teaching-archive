@@ -700,7 +700,7 @@ describe('TeacherArchiveTabs Phase 135 批 3（F3 两态并呈 / F5 在审并入
 
   function source(rel: string): string {
     const fileUrl = new URL(rel, import.meta.url)
-    const filePath = fileUrl.pathname.replace(/^\/+/, '')
+    const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
     return readFileSync(filePath, 'utf-8')
   }
 
@@ -864,13 +864,20 @@ describe('Phase 191：不再自动清理手工草稿', () => {
 })
 
 /**
- * Phase 178：教师端「我的档案」加**档案类型三段筛选**（`全部 / 维护档案 / 项目档案`）。
+ * Phase 178 → **Phase 239**（2026-11-20 用户裁决）：
  *
- * 覆盖：①三段出现、默认「全部」、计数按当前页签；②「全部」模式按类型分组、单选不分组；
- * ③个人 / 项目互斥且不漏老数据（`archive_type` 为 null）；④「已归档」= 年份 ∩ 类型；
- * ⑤切换筛选不重新请求；⑥筛选后点卡片行为不变（仍 emit 打开详情）。
+ * 用户原话：「我维护的档案改为维护档案，**去掉配置我的维护档案，维护档案，项目档案等选项**；
+ * 提供应报，已归档，审核中，待填报等点击标题，在下面看到对应的档案」。
+ *
+ * 教师端的选择是「**保留四个状态页签，只去掉类型筛选**」（AskUserQuestion）。
+ * 所以这里钉的变成「撤掉之后还剩什么」：
+ * - 类型三段按钮与它的计数**不在了**（`ArchiveTypeFilter` / `typeFilter` / `typeCounts` 全删）；
+ * - 列表内的**类型分组标题仍在**（个人在前、项目在后，空组不出现）——
+ *   老师还是要知道哪几行是项目档案；
+ * - 每行的类型标签仍是「维护档案 / 项目档案」（不是「个人档案」）；
+ * - 点卡片仍 emit `open-archive-tab` —— 筛选去掉不该影响进入详情。
  */
-describe('TeacherArchiveTabs Phase 178：档案类型三段筛选', () => {
+describe('TeacherArchiveTabs Phase 239：类型筛选已撤、分组保留', () => {
   /** 一条可进「我维护中」的行（档案 draft，未被归档 / 在审）。 */
   function item(over: Record<string, unknown> = {}) {
     return {
@@ -878,36 +885,27 @@ describe('TeacherArchiveTabs Phase 178：档案类型三段筛选', () => {
       year: 2026,
       term: 0,
       status: 'draft',
-      assignment_id: null,
-      form_id: 7,
-      form_version_id: 33,
-      entry_id: null,
-      user_id: 9,
-      deadline: null,
-      submitted_at: null,
-      reviewed_at: null,
-      reject_reason: null,
-      archive_id: 151,
+      item_status: 'draft',
+      archive_id: 100,
       archive_type: 'MAINTENANCE',
-      archive_status: 'draft',
-      member_role: null,
-      member_id: null,
-      form_instance_id: 187,
-      remark: null,
-      due_soon: false,
-      overdue: false,
-      form_no: 'F1',
-      form_name: '教学活动',
+      form_id: 11,
+      form_name: '教研活动记录',
       entry_code: 'S1-1',
-      entries: [],
-      current_entry_id: 1001,
       project_name: null,
-      owner_name: '王小明',
+      member_role: null,
+      deadline: null,
+      owner_name: '刘跃娟',
       ...over,
     }
   }
 
-  /** 常驻喂数据（切页签会触发 `@tab-change="load"`，每次都要拿到同一批）。 */
+  function factory(): ReturnType<typeof mount> {
+    return mount(TeacherArchiveTabs, {
+      attachTo: document.body,
+      global: { plugins: [ElementPlus], stubs: STUBS },
+    })
+  }
+
   async function mountWith(items: Record<string, unknown>[]): Promise<ReturnType<typeof mount>> {
     mocks.listItems.mockResolvedValue({ items, total: items.length })
     const wrapper = factory()
@@ -918,16 +916,8 @@ describe('TeacherArchiveTabs Phase 178：档案类型三段筛选', () => {
     return wrapper
   }
 
-  function typeTabs(wrapper: ReturnType<typeof mount>): string[] {
-    return wrapper
-      .findAll('.archive-type-filter [role="tab"]')
-      .map((tab) => tab.text().replace(/\s+/g, ' '))
-  }
-
   function groupTitles(wrapper: ReturnType<typeof mount>): string[] {
-    return wrapper
-      .findAll('.type-group-title')
-      .map((el) => el.text().replace(/\s+/g, ' '))
+    return wrapper.findAll('.type-group-title').map((el) => el.text().replace(/\s+/g, ' '))
   }
 
   function cardTypeLabels(wrapper: ReturnType<typeof mount>): string[] {
@@ -955,114 +945,37 @@ describe('TeacherArchiveTabs Phase 178：档案类型三段筛选', () => {
     }),
   ]
 
-  it('① 顶部有三段筛选、默认「全部」，计数按**当前页签**统计', async () => {
+  it('① 顶部不再有「全部 / 维护档案 / 项目档案」三段筛选', async () => {
     const wrapper = await mountWith(MIXED)
-    expect(typeTabs(wrapper)).toEqual(['全部 (3)', '维护档案 (2)', '项目档案 (1)'])
-    // 默认「全部」：个人与项目同屏
+    expect(wrapper.find('.archive-type-filter').exists()).toBe(false)
+    expect(wrapper.find('.type-filter-bar').exists()).toBe(false)
+    // 三段计数文案（`全部 (3)` 这类）不许再出现
+    expect(wrapper.text()).not.toContain('全部 (')
+    // 三个类型都还在列表里（没有筛选 = 全都看得见）
     expect(wrapper.text()).toContain('个人材料A')
     expect(wrapper.text()).toContain('课程建设项目')
-    // 卡片类型标签与筛选文案同源（不再是「个人档案」）
-    expect(cardTypeLabels(wrapper)).toContain('维护档案')
-    expect(cardTypeLabels(wrapper)).toContain('项目档案')
-    expect(cardTypeLabels(wrapper)).not.toContain('个人档案')
   })
 
-  it('② 「全部」模式按类型分组：个人在前、项目在后，空组不出现', async () => {
+  it('② 列表内仍按类型分组：个人在前、项目在后，空组不出现', async () => {
     const wrapper = await mountWith(MIXED)
     expect(groupTitles(wrapper)).toEqual(['维护档案（2）', '项目档案（1）'])
   })
 
-  it('③ 单选「维护档案」：只留个人（含 `archive_type` 为 null 的老数据）、不显示组标题', async () => {
+  it('③ 每行的类型标签仍是「维护档案 / 项目档案」（老数据也算维护档案）', async () => {
     const wrapper = await mountWith(MIXED)
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'personal'
-    await nextTick()
-    const text = wrapper.text()
-    expect(text).toContain('个人材料A')
-    expect(text).toContain('个人材料B')
-    expect(text).not.toContain('课程建设项目')
-    // 单选模式只有一组，组标题是噪音
-    expect(groupTitles(wrapper)).toEqual([])
-    // 计数不变（仍按当前页签的全体算）
-    expect(typeTabs(wrapper)).toEqual(['全部 (3)', '维护档案 (2)', '项目档案 (1)'])
+    const labels = cardTypeLabels(wrapper)
+    expect(labels).toContain('维护档案')
+    expect(labels).toContain('项目档案')
+    expect(labels).not.toContain('个人档案')
   })
 
-  it('④ 单选「项目档案」：只留项目', async () => {
+  it('④ 点卡片仍 emit (open-archive-tab, archive_id, content)', async () => {
     const wrapper = await mountWith(MIXED)
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'project'
-    await nextTick()
-    const text = wrapper.text()
-    expect(text).toContain('课程建设项目')
-    expect(text).not.toContain('个人材料A')
-    expect(text).not.toContain('个人材料B')
-  })
-
-  it('⑤ 「已归档」= 年份 ∩ 类型（先按年，再按类型；计数跟着年份走）', async () => {
-    const wrapper = await mountWith([
-      item({ id: 1101, archive_id: 601, year: 2026, archive_status: 'archived' }),
-      item({
-        id: 1102,
-        archive_id: 602,
-        year: 2025,
-        archive_status: 'archived',
-        form_name: '往年材料',
-      }),
-      item({
-        id: 1103,
-        archive_id: 603,
-        year: 2026,
-        archive_status: 'archived',
-        archive_type: 'PROJECT',
-        form_name: null,
-        entry_code: null,
-        project_name: '归档项目',
-      }),
-    ])
-    const vm = wrapper.vm as unknown as {
-      activeTab: string
-      archivedYear: number | null
-      typeFilter: string
-    }
-    vm.activeTab = 'archived'
-    await flushPromises()
-
-    // 不限年份：3 条（个人 2、项目 1）
-    expect(typeTabs(wrapper)).toEqual(['全部 (3)', '维护档案 (2)', '项目档案 (1)'])
-
-    // 选 2026：计数随之收敛（往年那条不再计入）
-    vm.archivedYear = 2026
-    await flushPromises()
-    expect(typeTabs(wrapper)).toEqual(['全部 (2)', '维护档案 (1)', '项目档案 (1)'])
-
-    // 再叠类型：只剩当年的项目
-    vm.typeFilter = 'project'
-    await flushPromises()
-    expect(wrapper.text()).toContain('归档项目')
-    expect(wrapper.text()).not.toContain('往年材料')
-  })
-
-  it('⑥ 切换类型筛选**不重新请求**（纯前端 computed）', async () => {
-    const wrapper = await mountWith(MIXED)
-    const before = mocks.listItems.mock.calls.length
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'personal'
-    await nextTick()
-    vm.typeFilter = 'project'
-    await nextTick()
-    expect(mocks.listItems.mock.calls.length).toBe(before)
-  })
-
-  it('⑦ 筛选后点卡片行为不变：仍 emit (open-archive-tab, archive_id, content)', async () => {
-    const wrapper = await mountWith(MIXED)
-    const vm = wrapper.vm as unknown as { typeFilter: string }
-    vm.typeFilter = 'project'
-    await nextTick()
     const cards = wrapper.findAll('.archive-row')
-    expect(cards).toHaveLength(1)
+    expect(cards.length).toBeGreaterThan(0)
     await cards[0].trigger('click')
     await vi.waitFor(() =>
-      expect(wrapper.emitted('open-archive-tab')?.[0]).toEqual([153, 'content']),
+      expect(wrapper.emitted('open-archive-tab')?.[0]?.[1]).toBe('content'),
     )
   })
 })

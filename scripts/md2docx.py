@@ -151,6 +151,28 @@ def add_code_block(doc: Document, lines: list[str]) -> None:
     p_pr.append(shd)
 
 
+def add_image(doc: Document, alt: str, src: str, out_path: Path) -> None:
+    """插入截图：16cm 宽居中，图下一行小字图注；缺图时降级为提示文字，不中断生成。"""
+    path = Path(src)
+    if not path.is_absolute():
+        path = out_path.parent / src
+    if not path.exists():
+        paragraph = doc.add_paragraph()
+        add_inline(paragraph, f"[缺少图片：{src}]")
+        return
+    doc.add_picture(str(path), width=Cm(16.0))
+    doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.CENTER
+    # 图片与图注必须同页：否则分页时会出现「上一页只剩图、下一页只剩图注」
+    doc.paragraphs[-1].paragraph_format.keep_with_next = True
+    if alt:
+        caption = doc.add_paragraph()
+        caption.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        caption.paragraph_format.space_after = Pt(10)
+        run = caption.add_run(alt)
+        set_run_font(run, BODY_FONT, 9)
+        run.font.color.rgb = RGBColor(0x59, 0x59, 0x59)
+
+
 def convert(md_text: str, out_path: Path) -> None:
     doc = Document()
     style_document(doc)
@@ -168,6 +190,12 @@ def convert(md_text: str, out_path: Path) -> None:
         # 有序列表换段就重新从 1 开始编号
         if not ORDERED.match(stripped):
             order_counter = 0
+
+        image = re.match(r"^!\[(.*?)\]\((.+?)\)\s*$", stripped)
+        if image:
+            add_image(doc, image.group(1), image.group(2), out_path)
+            i += 1
+            continue
 
         if stripped.startswith("```"):
             block: list[str] = []

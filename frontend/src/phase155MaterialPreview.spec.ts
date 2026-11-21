@@ -8,7 +8,7 @@
  *    （`responseType: 'blob'` + `silent: true`），旧 `previewMaterialFile` 已删除；
  * 2. **失败路径透出后端原文**（Phase 155 §1 P1）—— blob 错误信封必须自己解包，
  *    否则 `http.ts` 的拦截器读不到 `code`，用户只看到一句「请求失败」；
- * 3. 弹窗：标题=材料名、`PdfViewer` 70vh、loading「正在生成预览…（首次约 5 秒）」、
+ * 3. 弹窗：标题=材料名、`PdfViewer` 70vh、loading「正在生成预览…（首次需转换，约 5–60 秒）」、
  *    footer [下载原件][关闭]、错误显示**后端原文** + 下载、关闭时 `revokeObjectURL`；
  *    **加载中关闭 / 快速切换**时迟到响应一律丢弃（§3 P3 竞态）。
  * 4. 审核弹窗：纯文件材料的提交**不显示**「查看表格材料」；对比弹窗标题按
@@ -105,7 +105,9 @@ import { messageForCode } from '@/utils/error-message'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  // 2026-11-17：中文/空格路径下 `URL.pathname` 是百分号编码的，必须先解码，
+  // 否则 readFileSync 会拿到 `%E6%A1%A3%E6%A1%88` 这种不存在的路径。
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 /** 去掉注释（避免「只写在注释里」被当成实现）。 */
@@ -456,8 +458,8 @@ describe('Phase 155 §2.2 / Phase 156：PdfPreviewDialog', () => {
     )
   })
 
-  it('loading 文案带「首次约 5 秒」', () => {
-    expect(DIALOG).toContain('正在生成预览…（首次约 5 秒）')
+  it('loading 文案带「首次需转换」', () => {
+    expect(DIALOG).toContain('正在生成预览…（首次需转换，约 5–60 秒）')
     expect(DIALOG).toContain('v-loading="loading"')
     expect(DIALOG).toContain('element-loading-text')
   })
@@ -686,24 +688,27 @@ describe('Phase 155 §6.1 / Phase 156：一处实现、多处接入', () => {
 // --------------------------------------------------------------------------- #
 // 6) 审核弹窗顺带修空白
 // --------------------------------------------------------------------------- #
-describe('Phase 155 §2.3：审核弹窗不再弹「没有可展示的表格内容」', () => {
-  it('「查看表格材料」只在有 FORM 材料时出现', () => {
+describe('Phase 155 §2.3 / 2026-11-20：审核弹窗里的表格内容直接可见', () => {
+  it('区块标题不再挂「查看表格材料」（它和材料行的「查看」是同一个弹窗）', () => {
     const raw = stripComments(TASK)
-    expect(raw).toContain('hasFormMaterial')
-    expect(raw).toContain('查看表格材料')
+    // 2026-11-20 用户口径：审核界面两个查看重复 → 内容内联，标题旁不再有按钮
+    expect(raw).not.toContain('查看表格材料')
+    expect(raw).not.toContain('查看本次修改')
+    expect(raw).not.toContain('hasFormMaterial')
     // 反向守卫：旧的「没有可展示的表格内容」这句话不再存在
     expect(raw).not.toContain('没有可展示的表格内容')
-    // 旧文案「查看本次提交的材料」也被「查看表格材料」取代
+    // 旧文案「查看本次提交的材料」也不再出现
     expect(raw).not.toContain('查看本次提交的材料')
   })
 
-  it('`hasFormMaterial` 判的是本次提交里有没有 FORM 材料', () => {
+  it('填报内容内联渲染，且只在真有 FORM 材料时才拉实例', () => {
     const raw = stripComments(TASK)
-    const idx = raw.indexOf('const hasFormMaterial')
+    expect(raw).toContain('review-material-form')
+    expect(raw).toContain('inlineFormFor(row)')
+    const idx = raw.indexOf('if (reviewMaterials.value.some((row) => row.material_type')
     expect(idx).toBeGreaterThan(-1)
-    const body = raw.slice(idx, idx + 300)
-    expect(body).toContain("material_type === 'FORM'")
-    expect(body).toContain('reviewMaterials')
+    const body = raw.slice(idx, idx + 260)
+    expect(body).toContain('loadReviewFormInstances')
   })
 
   it('对比弹窗标题按 `review_kind` 取', () => {

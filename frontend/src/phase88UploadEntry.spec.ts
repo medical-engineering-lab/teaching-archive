@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
 }
 
@@ -32,19 +32,27 @@ describe('材料上传入口：列表不再直连上传', () => {
 })
 
 describe('材料上传唯一实现：ArchiveEntryContent / FormFillView', () => {
-  it('ArchiveEntryContent 支持代负责人上传', () => {
+  /**
+   * Phase 105 §三 曾让管理员在材料清单里**代负责人上传**（`canDelegateUpload` +
+   * `uploadOwnerUserId`，透传 `owner_user_id`）；**Phase 240** 那条链（`+ 新增材料 →
+   * 上传文件建材料`）整体下线 —— 代传能力随之消失（行内「上传文件」只挂本人可编辑的空材料）。
+   * 本节改为反向守卫：谁再把代传链路加回来，先想清楚 `owner_user_id` 该从哪来。
+   */
+  it('Phase 240：代负责人上传链路已随「+ 新增材料」入口下线', () => {
     const raw = source('./components/ArchiveEntryContent.vue')
-    expect(raw).toContain('const canDelegateUpload = computed(')
-    expect(raw).toContain('uploadArchiveEntry(archiveId, file, null, uploadOwnerUserId.value)')
-    expect(raw).toContain("authStore.hasPermission('maintenance:configure')")
+    expect(raw).not.toContain('canDelegateUpload')
+    expect(raw).not.toContain('uploadOwnerUserId')
+    expect(raw).not.toContain('uploadArchiveEntry')
+    expect(raw).not.toContain("authStore.hasPermission('maintenance:configure')")
+    // 上传能力仍在：行内「上传文件」→ 替换文件材料正文
+    expect(raw).toContain('async function onReplaceFile(')
   })
 
-  it('两个上传入口（上传即建材料 / 替换文件材料正文）都过附件预检', () => {
+  it('Phase 240：只剩一个上传入口（替换文件材料正文），预检只有一处', () => {
     const raw = source('./components/ArchiveEntryContent.vue')
-    // Phase 154：「上传即建材料」+「替换文件材料正文」是仅有的两个文件入口，
-    // 两者都必须先过同一份预检（扩展名只认后端下发清单）。
-    expect(raw.match(/attachmentUploadError\(/g)).toHaveLength(2)
-    expect(raw).toContain('async function onUploadMaterial(')
+    // Phase 154 曾有「上传即建材料」+「替换正文」两个入口；Phase 240 前者下线 → 只剩一个。
+    expect(raw.match(/attachmentUploadError\(/g)).toHaveLength(1)
+    expect(raw).not.toContain('async function onUploadMaterial(')
     expect(raw).toContain('async function onReplaceFile(')
     // 旧的多附件「行内上传」入口已删除（附件弹窗随之下线）
     expect(raw).not.toContain('onUploadRowAttachment')

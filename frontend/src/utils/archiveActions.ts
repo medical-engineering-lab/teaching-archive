@@ -308,7 +308,7 @@ function projectPrimary(
       : { code: 'view_timeline', label: '查看审核进度', type: 'primary' }
   }
   // Phase 105 §三：归档文件页签退役 → 项目档案已归档 / 只读时的回落主操作 =「查看内容」
-  // （与维护档案同口径；「上传文件 / + 新增材料」在材料清单页签内）。
+  // （与维护档案同口径；「上传文件」在材料清单页签内，Phase 240 起「+ 新增材料」已下线）。
   return { code: 'view_content', label: '查看内容', type: 'primary' }
 }
 

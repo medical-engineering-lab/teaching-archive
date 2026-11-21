@@ -7,11 +7,13 @@
 from __future__ import annotations
 
 from fastapi import APIRouter, Depends, Query, Request
+from fastapi.responses import FileResponse
 
 from app.api.deps import get_session
 from app.core.auth import Principal, enforce_write_security, require_permissions
 from app.core.request import request_meta
 from app.core.response import ApiResponse, success
+from app.core.errors import not_found
 from app.schemas.categories import (
     AnnualRequirementRead,
     AnnualRequirementUpsert,
@@ -25,7 +27,7 @@ from app.schemas.categories import (
     ResponsibleRead,
     ResponsibleUpdate,
 )
-from app.services import category_service
+from app.services import category_service, category_template_service
 
 router = APIRouter(
     tags=["archive-categories"], dependencies=[Depends(enforce_write_security)]
@@ -51,6 +53,36 @@ async def category_tree(
 ) -> dict:
     nodes = await category_service.build_tree(session)
     return success([node.model_dump() for node in nodes])
+
+
+@router.get(
+    "/archive-categories/{code}/template",
+    summary="下载栏目空白表模板（Word）",
+    description=(
+        "2026-11-19：每个档案条目（T01…T85-2）都有一份**空白表** word 模板，"
+        "内容取自权威 85 表 docx（表号行 + 标题 + 原表格，版式不动）。"
+        "「文件上传」类栏目靠它下发模板，老师填好再上传；「表格」类用它作为版式依据。"
+        "T39 教学任务书是附件型条目，源文档没有独立物理表 → 404。"
+    ),
+    response_class=FileResponse,
+)
+async def download_category_template(
+    code: str,
+    session=Depends(get_session),
+    principal: Principal = Depends(_view_checker),
+) -> FileResponse:
+    normalized = code.strip().upper()
+    path = category_template_service.path_of(normalized)
+    if path is None:
+        raise not_found(f"栏目 {normalized} 还没有空白表模板")
+    category = await category_service.get_by_code(session, normalized)
+    return FileResponse(
+        path,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=category_template_service.download_name(
+            normalized, getattr(category, "name", None)
+        ),
+    )
 
 
 @router.get(

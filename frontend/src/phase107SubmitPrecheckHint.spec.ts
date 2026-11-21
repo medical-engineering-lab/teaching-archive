@@ -195,7 +195,7 @@ describe('Phase 107 §四.1/§四.2：「提交」按后端原因置灰', () => 
   it('源码审查：`submit_maintenance` 分支确实读了 blocked_reason', async () => {
     const { readFileSync } = await import('node:fs')
     const raw = readFileSync(
-      new URL('./utils/archiveActions.ts', import.meta.url).pathname.replace(/^\/+/, ''),
+      decodeURIComponent(new URL('./utils/archiveActions.ts', import.meta.url).pathname).replace(/^\/+/, ''),
       'utf-8',
     )
     expect(raw).toContain('detail.submit_maintenance_blocked_reason')

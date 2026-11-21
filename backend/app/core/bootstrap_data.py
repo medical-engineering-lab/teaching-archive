@@ -52,6 +52,15 @@ PERMISSIONS: list[tuple[str, str, str, str, str]] = [
         "对已归档档案发起修改申请，提交学院审核（通过后生成新版本）",
     ),
     ("archive:update", "编辑档案", "archive", "update", "编辑档案元数据"),
+    # 2026-11-17：「已归档 → 草稿」的重新打开。与「申请修改」不同：不做版本链审核，
+    # 直接把档案退回可编辑态，改完仍需重新提交审核再归档，全过程落操作日志。
+    (
+        "archive:reopen",
+        "重新打开已归档档案",
+        "archive",
+        "reopen",
+        "把已归档档案退回草稿以便直接编辑，改完需重新提交审核并归档",
+    ),
     ("archive:delete", "删除档案", "archive", "delete", "软删除档案"),
     ("archive:restore", "恢复档案", "archive", "restore", "恢复软删除档案"),
     ("archive:purge", "永久删除档案", "archive", "purge", "永久删除档案与对象"),
@@ -94,6 +103,15 @@ PERMISSIONS: list[tuple[str, str, str, str, str]] = [
     # Phase 23 阶段四 4.3：表格库读写（负责人本人始终可填；form:fill 供管理员代填）
     ("form:view", "查看表格库", "form", "view", "查看 85 张纵表目录与表单实例"),
     ("form:fill", "填写表格", "form", "fill", "填写/保存/上传表单附件（管理员代填）"),
+    # 2026-11-18：原「表格库」是只读目录，现改为「表格配置」——表号 / 表名 / 类型可增删改。
+    # 只给学院管理员与超管；教研室管理员仍只有 form:view（看得到、改不了）。
+    (
+        "form:manage",
+        "配置表格",
+        "form",
+        "manage",
+        "新增 / 修改 / 停用表格定义（表号、表名、结构类型）；停用为软删，历史档案照旧可读",
+    ),
     ("statistics:view", "查看统计", "statistics", "view", "查看统计与 Dashboard"),
     ("statistics:export", "导出统计", "statistics", "export", "导出统计数据集"),
     ("log:view", "查看日志", "log", "view", "查看操作与登录日志"),
@@ -258,7 +276,8 @@ _COLLEGE_ADMIN_PERMISSIONS = [
     "user:export",
     "user:assign_role",
     "user:reset_password",
-    "role:view",
+    # 2026-11-18：**撤掉 `role:view`** —— 角色权限矩阵是系统级配置，学院管理员不应看到「角色权限」页签。
+    # `user:assign_role`（给用户分配角色）保留，分配角色不等于修改角色定义。
     "archive_category:view",
     "archive_category:create",
     "archive_category:update",
@@ -271,6 +290,8 @@ _COLLEGE_ADMIN_PERMISSIONS = [
     "archive:delete",
     "archive:restore",
     "archive:purge",
+    # 2026-11-17：学院可把本院已归档档案退回草稿重新编辑（超管经 ALL_PERMISSION_CODES 自动拥有）
+    "archive:reopen",
     "archive:download",
     "archive:preview",
     "archive:print",
@@ -285,6 +306,8 @@ _COLLEGE_ADMIN_PERMISSIONS = [
     "task:review",
     "form:view",
     "form:fill",
+    # 2026-11-18：表格配置（原只读表格库改造为可增删改），学院管理员可维护本院的表目录
+    "form:manage",
     # Phase 24：学院层维护任务（方案第五章「项目下发」：下发教研室 + 看进度）
     # Phase 27：「表库词条」撤出学院（方案第九章，词条业务属性只留超级管理员）
     # Phase 27：log:view / log:export 撤出学院（方案第十一章，日志统一由超管查看）

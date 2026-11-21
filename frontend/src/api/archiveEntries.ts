@@ -625,6 +625,11 @@ export interface ArchiveEntryUploadResult {
  * 材料归属该负责人，附件上传人仍记实际调用者；非管理员传该参数后端 403。
  *
  * **Phase 154**：它是**文件材料**的唯一创建入口（附件挂载下线后「行内追加附件」已不存在）。
+ *
+ * ⚠️ **Phase 240：前端已无调用点** —— 材料清单的 `+ 新增材料 → 上传文件建材料` 入口被
+ * 用户裁决下线（与行内「上传文件」重复），材料改由后端按任务 / 栏目自动铺。
+ * 函数与后端端点（`POST /archives/{id}/entries/upload`）**都保留**：它是
+ * 「上传即建材料」的唯一实现，将来需要「额外补交一份材料」时直接复用，别另写一套。
  */
 export async function uploadArchiveEntry(
   archiveId: number,

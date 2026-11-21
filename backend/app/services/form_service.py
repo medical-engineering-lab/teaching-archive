@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import datetime as dt
+import re
 from dataclasses import dataclass
 from typing import Any
 
@@ -40,15 +41,17 @@ from app.models.form import (
     ArchiveFormVersion,
 )
 from app.models.task import ArchiveAnnualTask, ArchiveAnnualTaskItem
-from app.repositories import form_catalog_repository, task_repository
+from app.repositories import category_repository, form_catalog_repository, task_repository
 from app.schemas.forms import (
     DraftSaveRequest,
     DraftSaveResult,
+    FormCreate,
     FormDetailRead,
     FormFieldRead,
     FormInstanceRead,
     FormRead,
     FormTopicRead,
+    FormUpdate,
     FormVersionRead,
 )
 from app.services import task_service
@@ -74,6 +77,9 @@ class FieldSpec:
     field_type: str
     required: bool
     choices: tuple[str, ...]
+    # Phase 230：文本字段的写法约束（`options.pattern`），与给用户看的提示（`options.placeholder`）
+    pattern: str = ""
+    pattern_hint: str = ""
 
 
 def specs_from_fields(fields: list[ArchiveFormField]) -> list[FieldSpec]:
@@ -84,6 +90,8 @@ def specs_from_fields(fields: list[ArchiveFormField]) -> list[FieldSpec]:
             field_type=str(f.field_type),
             required=bool(f.required),
             choices=tuple((f.options or {}).get("choices") or []),
+            pattern=str((f.options or {}).get("pattern") or ""),
+            pattern_hint=str((f.options or {}).get("placeholder") or ""),
         )
         for f in fields
     ]
@@ -120,6 +128,11 @@ def _check_value(spec: FieldSpec, value: Any) -> str | None:
     elif spec.field_type in (str(FormFieldType.TEXT), str(FormFieldType.TEXTAREA)):
         if not isinstance(value, str):
             return f"「{spec.label}」必须是文本"
+        # Phase 230：字段定义了写法（如「起止时间」必须是 2020-09 至 2024-06）就按它卡。
+        # 这类字段不能简单换成 date（「至今」不是日期），但又不能继续放任自由文本。
+        if spec.pattern and re.fullmatch(spec.pattern, value.strip()) is None:
+            hint = spec.pattern_hint or spec.pattern
+            return f"「{spec.label}」格式不正确，{hint}"
     return None
 
 
@@ -163,6 +176,10 @@ def validate_content(
                 errors.append(f"第 {index} 行结构错误")
                 continue
             for spec in specs:
+                # Phase 241：附件列的值由附件表承载（`{attachment_id, file_name, file_size}`），
+                # 不做文本校验；归属校验在保存服务里按实例做（见 `_ensure_field_attachments_owned`）。
+                if spec.field_type == str(FormFieldType.ATTACHMENT):
+                    continue
                 value = row.get(spec.key)
                 message = _check_value(spec, value)
                 if message:
@@ -184,6 +201,29 @@ def validate_content(
         if strict and spec.required and _is_blank(value):
             errors.append(f"「{spec.label}」为必填项")
     return errors
+
+
+async def _ensure_field_attachments_owned(
+    session: AsyncSession, *, instance_id: int, content: dict[str, Any] | None
+) -> None:
+    """Phase 241：content 里引用的附件必须**属于本实例且未软删**。
+
+    没有这层，填报人可以在 `content` 里手写别人的 `attachment_id` —— 下载端点只校验
+    「这个实例你看不看得见」，附件 id 一旦被写进自己的内容就成了"自己的"。
+    """
+    from app.services import form_field_attachment_service
+
+    referenced = form_field_attachment_service.collect_attachment_ids(content)
+    if not referenced:
+        return
+    owned = await form_field_attachment_service.collect_owned_attachments(
+        session, instance_id=int(instance_id), content=content
+    )
+    if referenced - owned:
+        raise bad_request(
+            "佐证附件引用无效（可能已被替换或删除），请重新上传后再保存",
+            ErrorCode.INVALID_PARAMETER,
+        )
 
 
 def spec_required_matrix(specs: list[FieldSpec]) -> bool:
@@ -819,6 +859,13 @@ async def _assert_instance_visible(
 # --------------------------------------------------------------------------- #
 # 目录与详情
 # --------------------------------------------------------------------------- #
+async def _read_with_topics(session: AsyncSession, form: Any) -> FormRead:
+    """目录行 + 推导出的主题（写操作返回体也带，前端不必再拉一次）。"""
+    read = FormRead.model_validate(form)
+    read.topics = (await topics_of_forms(session, [form])).get(form.id, [])
+    return read
+
+
 async def list_forms(
     session: AsyncSession,
     *,
@@ -835,28 +882,335 @@ async def list_forms(
         stmt = stmt.where(ArchiveForm.name.contains(keyword))
     rows = (await session.execute(stmt)).scalars().all()
     reads = [FormRead.model_validate(row) for row in rows]
-    # 6.1：批量装配主题（避免 N+1）；ORM 无该属性时 model_validate 默认空列表。
-    topic_map = await form_catalog_repository.topics_for_forms(
-        session, [r.id for r in reads]
-    )
-    if topic_map:
-        for read in reads:
-            read.topics = [
-                FormTopicRead(id=c.id, code=c.code, name=c.name)
-                for c in topic_map.get(read.id, [])
-            ]
+    # 2026-11-19：主题按**栏目顶层分类**推导（不再读 `form_catalog_topic`）；
+    # 一次查到全部版本再批量装配，避免 N+1。
+    topic_map = await topics_of_forms(session, list(rows))
+    for read in reads:
+        read.topics = topic_map.get(read.id, [])
     return reads
 
 
 # --------------------------------------------------------------------------- #
-# 6.1 表格库：表 ↔ 主题多对多
+# 2026-11-18「表格配置」：表目录行本身可增删改（表号 / 表名 / 类型）
 # --------------------------------------------------------------------------- #
-async def list_form_topics(session: AsyncSession, form_id: int) -> list[FormTopicRead]:
-    """某张表的主题列表；表不存在 404。"""
-    if not await form_catalog_repository.form_exists(session, form_id):
+#
+# 口径（用户裁决）：
+# - **表号 / 表名 / 结构类型**三项都可改；
+# - 「删除」= **软删**（`status=0`）——表格一旦被档案或材料引用，硬删会让历史档案指向空记录，
+#   停用后列表不再出现，但历史档案与已填写的材料照旧可读；
+# - 内部 `form_no`（`T01` 这类）**不随表号编辑而变**，历史引用认的是它；
+#   只有「本来就没有主题归属」的表，表号变化时同步 form_no（那是它唯一的编号来源）。
+#
+# 表号的两种形态：
+#   `S9-1` → theme_code=S9 + theme_seq=1（主题内序号，界面主显示）
+#   `T99`  → 无主题归属，直接落 form_no
+
+_THEME_NO_RE = re.compile(r"^([A-Za-z]+\d+)-(\d+)$")
+_LITERAL_NO_RE = re.compile(r"^([A-Za-z]+\d+)$")
+_FORM_NO_SEQ_RE = re.compile(r"^T(\d+)$")
+
+
+def parse_display_no(value: str) -> tuple[str | None, int | None]:
+    """把界面上的「表号」拆成 `(theme_code, theme_seq)`；无主题形态返回 `(None, None)`。
+
+    不猜：既不是 `S9-1` 也不是 `T99` 的一律 400，避免拼出一个既有主题又对不上序号的半成品。
+    """
+    text = (value or "").strip()
+    theme = _THEME_NO_RE.match(text)
+    if theme:
+        return theme.group(1).upper(), int(theme.group(2))
+    if _LITERAL_NO_RE.match(text):
+        return None, None
+    raise bad_request(
+        "表号格式应为「S9-1」（主题-序号）或「T99」",
+        ErrorCode.INVALID_PARAMETER,
+    )
+
+
+async def _next_form_no(session: AsyncSession) -> str:
+    """生成内部表号 `T{序号}`（避开占用，取现有 T 号最大值 +1）。"""
+    rows = (await session.scalars(select(ArchiveForm.form_no))).all()
+    max_seq = 0
+    for value in rows:
+        match = _FORM_NO_SEQ_RE.match((value or "").strip())
+        if match:
+            max_seq = max(max_seq, int(match.group(1)))
+    candidate = f"T{max_seq + 1:02d}"
+    while True:
+        taken = await session.scalar(
+            select(ArchiveForm.id).where(ArchiveForm.form_no == candidate)
+        )
+        if taken is None:
+            return candidate
+        max_seq += 1
+        candidate = f"T{max_seq + 1:02d}"
+
+
+async def _assert_theme_seq_free(
+    session: AsyncSession,
+    *,
+    theme_code: str,
+    theme_seq: int,
+    exclude_id: int | None = None,
+) -> None:
+    stmt = select(ArchiveForm.id).where(
+        ArchiveForm.theme_code == theme_code,
+        ArchiveForm.theme_seq == theme_seq,
+    )
+    if exclude_id is not None:
+        stmt = stmt.where(ArchiveForm.id != exclude_id)
+    if await session.scalar(stmt) is not None:
+        raise conflict(
+            f"表号 {theme_code}-{theme_seq} 已被占用", ErrorCode.DUPLICATE_KEY
+        )
+
+
+async def _assert_form_no_free(
+    session: AsyncSession, *, form_no: str, exclude_id: int | None = None
+) -> None:
+    stmt = select(ArchiveForm.id).where(ArchiveForm.form_no == form_no)
+    if exclude_id is not None:
+        stmt = stmt.where(ArchiveForm.id != exclude_id)
+    if await session.scalar(stmt) is not None:
+        raise conflict(f"表号 {form_no} 已被占用", ErrorCode.DUPLICATE_KEY)
+
+
+async def _audit_form(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    form: ArchiveForm,
+    operation: OperationType,
+    detail: dict[str, Any],
+    meta: dict[str, Any],
+) -> None:
+    from app.repositories import audit_repository
+
+    await audit_repository.create_operation_log(
+        session,
+        user_id=principal.user_id,
+        username=principal.username,
+        module="form",
+        operation_type=operation,
+        target_type="archive_form",
+        target_id=form.id,
+        target_name=f"{form.form_no} {form.name}",
+        detail={"form_id": form.id, **detail},
+        request_ip=meta.get("request_ip"),
+        user_agent=meta.get("user_agent"),
+    )
+
+
+def _form_snapshot(form: ArchiveForm) -> dict[str, Any]:
+    return {
+        "display_no": form.display_no,
+        "name": form.name,
+        "form_type": str(form.form_type),
+        "form_frequency": form.form_frequency,
+        "status": form.status,
+    }
+
+
+async def create_form(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    payload: FormCreate,
+    meta: dict[str, Any],
+) -> FormRead:
+    """新增一张表（只建目录行，字段定义仍走模板版本，不在本接口范围）。"""
+    raw = payload.display_no.strip()
+    theme_code, theme_seq = parse_display_no(raw)
+    name = payload.name.strip()
+    if not name:
+        raise bad_request("表名不能为空", ErrorCode.INVALID_PARAMETER)
+
+    if theme_code is None or theme_seq is None:
+        form_no = raw.upper()
+        await _assert_form_no_free(session, form_no=form_no)
+    else:
+        await _assert_theme_seq_free(session, theme_code=theme_code, theme_seq=theme_seq)
+        form_no = await _next_form_no(session)
+
+    form = ArchiveForm(
+        form_no=form_no,
+        name=name,
+        form_type=str(payload.form_type),
+        form_frequency=payload.form_frequency,
+        theme_code=theme_code,
+        theme_seq=theme_seq,
+        status=1,
+    )
+    session.add(form)
+    await session.flush()
+    await _audit_form(
+        session,
+        principal=principal,
+        form=form,
+        operation=OperationType.CREATE,
+        detail={"after": _form_snapshot(form)},
+        meta=meta,
+    )
+    return await _read_with_topics(session, form)
+
+
+async def update_form(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    form_id: int,
+    payload: FormUpdate,
+    meta: dict[str, Any],
+) -> FormRead:
+    """编辑表号 / 表名 / 类型，或切换启用状态。"""
+    form = await form_catalog_repository.get_form(session, form_id)
+    if form is None:
         raise not_found("表不存在", ErrorCode.NOT_FOUND)
-    topics = await form_catalog_repository.list_topics_for_form(session, form_id)
-    return [FormTopicRead(id=c.id, code=c.code, name=c.name) for c in topics]
+    before = _form_snapshot(form)
+    changes = payload.model_dump(exclude_unset=True)
+
+    if "name" in changes:
+        name = (payload.name or "").strip()
+        if not name:
+            raise bad_request("表名不能为空", ErrorCode.INVALID_PARAMETER)
+        form.name = name
+
+    if "form_type" in changes and payload.form_type is not None:
+        form.form_type = str(payload.form_type)
+
+    if "form_frequency" in changes and payload.form_frequency is not None:
+        form.form_frequency = payload.form_frequency
+
+    if "status" in changes and payload.status is not None:
+        form.status = int(payload.status)
+
+    if "display_no" in changes and payload.display_no is not None:
+        raw = payload.display_no.strip()
+        theme_code, theme_seq = parse_display_no(raw)
+        if theme_code is None or theme_seq is None:
+            # 改成无主题形态：原本靠 form_no 显示的表，同步 form_no 才能让表号真的变
+            if form.theme_code is None:
+                await _assert_form_no_free(
+                    session, form_no=raw.upper(), exclude_id=form.id
+                )
+                form.form_no = raw.upper()
+            form.theme_code = None
+            form.theme_seq = None
+        else:
+            await _assert_theme_seq_free(
+                session,
+                theme_code=theme_code,
+                theme_seq=theme_seq,
+                exclude_id=form.id,
+            )
+            form.theme_code = theme_code
+            form.theme_seq = theme_seq
+
+    await session.flush()
+    after = _form_snapshot(form)
+    if before != after:
+        await _audit_form(
+            session,
+            principal=principal,
+            form=form,
+            operation=OperationType.UPDATE,
+            detail={"before": before, "after": after},
+            meta=meta,
+        )
+    return await _read_with_topics(session, form)
+
+
+async def deactivate_form(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    form_id: int,
+    meta: dict[str, Any],
+) -> FormRead:
+    """停用（软删）：`status=0`。
+
+    不检查引用 —— 正因为有引用才不能硬删；停用后历史档案与材料仍可读，
+    只是目录列表不再出现。
+    """
+    form = await form_catalog_repository.get_form(session, form_id)
+    if form is None:
+        raise not_found("表不存在", ErrorCode.NOT_FOUND)
+    if form.status == 0:
+        return await _read_with_topics(session, form)
+    before = _form_snapshot(form)
+    form.status = 0
+    await session.flush()
+    await _audit_form(
+        session,
+        principal=principal,
+        form=form,
+        operation=OperationType.DELETE,
+        detail={"before": before, "soft": True},
+        meta=meta,
+    )
+    return await _read_with_topics(session, form)
+
+
+# --------------------------------------------------------------------------- #
+# 6.1 表格库：主题（**由栏目自动带出**，不再逐张表勾选）
+# --------------------------------------------------------------------------- #
+# 2026-11-19 用户裁定：「主题按照之前分类做就可以，不要每项单独设置」。
+#
+# 所以主题的唯一口径变成：**表所在栏目的顶层分类（level=1）** ——
+# `T02 学院、教研室历届负责人` 挂在 `S1 基本建设` 下，它的主题就是 `S1 基本建设`。
+# 读路径一律读这里推导，`form_catalog_topic` 只作为历史数据与旧筛选参数的兼容层保留
+# （`replace_form_topics` 仍可写，但界面已下线该入口，写了也不会改变展示）。
+def _topic_map_of_categories(
+    brief: list[tuple[int, int | None, str, str, int]],
+) -> dict[int, FormTopicRead]:
+    """`{栏目 id: 顶层主题}` —— 父链在内存里往上走，防环（历史脏数据宁可停住也不死循环）。"""
+    by_id = {row[0]: row for row in brief}
+    resolved: dict[int, FormTopicRead] = {}
+    for cid in by_id:
+        cursor: int | None = cid
+        seen: set[int] = set()
+        while cursor is not None and cursor in by_id and cursor not in seen:
+            seen.add(cursor)
+            _id, parent_id, code, name, level = by_id[cursor]
+            if level <= 1:
+                resolved[cid] = FormTopicRead(id=_id, code=code, name=name)
+                break
+            cursor = parent_id
+    return resolved
+
+
+async def topics_by_category(
+    session: AsyncSession, category_ids: list[int]
+) -> dict[int, FormTopicRead]:
+    """栏目 id → 顶层主题（一张表只属于它所在栏目的顶层分类）。"""
+    wanted = {c for c in category_ids if c}
+    if not wanted:
+        return {}
+    brief = await category_repository.list_brief(session)
+    resolved = _topic_map_of_categories(brief)
+    return {cid: resolved[cid] for cid in wanted if cid in resolved}
+
+
+async def topics_of_forms(
+    session: AsyncSession, forms: list[Any]
+) -> dict[int, list[FormTopicRead]]:
+    """批量装配表 → 主题（读路径唯一入口，`list_forms` / 详情 / topics 接口都用它）。"""
+    mapping = await topics_by_category(
+        session, [f.category_id for f in forms if getattr(f, "category_id", None)]
+    )
+    out: dict[int, list[FormTopicRead]] = {}
+    for form in forms:
+        topic = mapping.get(getattr(form, "category_id", None))
+        out[form.id] = [topic] if topic is not None else []
+    return out
+
+
+async def list_form_topics(session: AsyncSession, form_id: int) -> list[FormTopicRead]:
+    """某张表的主题；表不存在 404。**按栏目推导**，不读 `form_catalog_topic`。"""
+    form = await form_catalog_repository.get_form(session, form_id)
+    if form is None:
+        raise not_found("表不存在", ErrorCode.NOT_FOUND)
+    return (await topics_of_forms(session, [form])).get(form_id, [])
 
 
 def validate_topic_ids(categories: dict[int, Any], topic_ids: list[int]) -> list[int]:
@@ -932,9 +1286,9 @@ async def get_form_detail(session: AsyncSession, form_id: int) -> FormDetailRead
         fields = await _fields_of(session, version.id)
         version_read = FormVersionRead.model_validate(version)
     base = FormRead.model_validate(form)
-    # 2026-09-30：表格库预览需要展示所属主题；详情接口此前遗漏了主题装配
-    topics = await form_catalog_repository.list_topics_for_form(session, form_id)
-    base.topics = [FormTopicRead(id=c.id, code=c.code, name=c.name) for c in topics]
+    # 2026-09-30：表格库预览需要展示所属主题；详情接口此前遗漏了主题装配。
+    # 2026-11-19：主题改由栏目顶层分类推导（见 `topics_of_forms`）。
+    base.topics = (await topics_of_forms(session, [form])).get(form.id, [])
     return FormDetailRead(
         **base.model_dump(),
         version=version_read,
@@ -1756,6 +2110,7 @@ async def save_draft(
     errors = validate_content(specs, str(form.form_type), content, strict=False)
     if errors:
         raise bad_request("；".join(errors[:5]), ErrorCode.INVALID_PARAMETER)
+    await _ensure_field_attachments_owned(session, instance_id=int(instance.id), content=content)
 
     # Phase 64（phase64 §3.5）：维护档案「填报页直接保存」。
     # 写内容 → 新增一条 archive_revision → 重新生成归档 PDF；**不进审核**，
@@ -2002,7 +2357,7 @@ async def _instance_read(
         ),
         year=instance.year,
         term=instance.term,
-        form=FormRead.model_validate(form),
+        form=await _read_with_topics(session, form),
         fields=[FormFieldRead.model_validate(f) for f in fields],
         content=record.content if record else None,
         editable=editable,

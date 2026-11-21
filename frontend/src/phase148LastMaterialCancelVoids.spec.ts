@@ -9,8 +9,9 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
-  return readFileSync(filePath, 'utf-8')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
+  // 2026-11-17：CRLF 检出会让 `functionBody` 的 `\n}\n` 找不到边界，统一归一成 LF
+  return readFileSync(filePath, 'utf-8').replace(/\r\n/g, '\n')
 }
 
 function functionBody(raw: string, name: string): string {

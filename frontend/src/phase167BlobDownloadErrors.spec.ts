@@ -54,7 +54,7 @@ import { __resetPdfPreviewForTest, usePdfPreview } from '@/composables/usePdfPre
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
 }
 

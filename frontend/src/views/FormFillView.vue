@@ -112,7 +112,7 @@ const canDeleteMaterial = computed(() => {
 /**
  * Phase 92 §H：**一条材料 = 一张表** —— 「同一张表多开副本」的入口
  * （按钮 / 预设表弹窗 / 副本平铺 / siblings 拉取）已整体下线；
- * 要加材料请回档案页用「+ 新增材料」（每次新建材料 = 新实例）。
+ * Phase 240 起材料清单的「+ 新增材料」也下线了 —— 一条材料就是一条，材料由系统铺。
  */
 const superDirectSubmit = computed(() => authStore.profile.isSuper)
 /**
@@ -589,6 +589,7 @@ watch(instanceId, () => {
         :fields="instance.fields"
         :form-type="instance.form.form_type"
         :editable="instance.editable"
+        :instance-id="instanceId"
       />
 
     </el-card>
@@ -677,7 +678,7 @@ watch(instanceId, () => {
         type="info"
         :closable="false"
         show-icon
-        title="归档件按「当前内容」即时渲染：首次约 5 秒，之后命中缓存毫秒返回；内容一变，预览随之变。"
+        title="归档件按「当前内容」即时渲染：首次需 soffice 转换（约 5–60 秒），之后命中缓存毫秒返回；内容一变，预览随之变。"
       />
       <div class="pdf-history-toggle">
         <el-button link type="primary" size="small" @click="toggleHistory">

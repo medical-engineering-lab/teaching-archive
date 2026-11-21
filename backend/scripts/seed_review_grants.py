@@ -43,10 +43,11 @@ ROOM_REVIEWERS = {
     "R-DZ-DZ": "DZ-ROOM-ADMIN",
 }
 # 学院 code → 负责审核该院的学院管理员账号
-COLLEGE_REVIEWERS = {
-    "C-JX": "院系管理员",
-    "C-DZ": "DZ-ADMIN",
-}
+# 2026-11-17：合并为单一学院「医学信息学系」，两位学院管理员都挂在该院下。
+COLLEGE_REVIEWERS = [
+    ("C-JX", "院系管理员"),
+    ("C-JX", "DZ-ADMIN"),  # 原电子工程学院管理员，合并后同为医学信息学系管理员
+]
 
 ROOM_SCOPE = "ROOM_TEACHER"
 COLLEGE_SCOPE = "COLLEGE_ADMIN"
@@ -73,7 +74,7 @@ async def seed_review_grants(session) -> dict[str, object]:
     if granted_by is None:
         raise SystemExit("缺少超管账号，无法写入授权人")
     plan: list[tuple[str, str, str]] = []
-    for college_code, username in COLLEGE_REVIEWERS.items():
+    for college_code, username in COLLEGE_REVIEWERS:
         plan.append((college_code, COLLEGE_SCOPE, username))
     for room_code, username in ROOM_REVIEWERS.items():
         plan.append((room_code, ROOM_SCOPE, username))

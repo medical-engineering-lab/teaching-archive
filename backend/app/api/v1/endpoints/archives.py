@@ -27,7 +27,12 @@ from app.core.errors import ErrorCode, bad_request
 from app.core.request import request_meta
 from app.core.response import ApiResponse, PagedResponse, paginated, success
 from app.schemas.archives import (
+    AnnualTaskPreview,
+    AnnualTaskPublishResult,
     ArchiveAmendRequest,
+    ArchiveAssignRequest,
+    ArchiveBatchAssignRequest,
+    ArchiveBatchAssignResult,
     ArchiveBatchDeleteRequest,
     ArchiveBatchDeleteResult,
     ArchiveBatchPurgeRequest,
@@ -41,6 +46,7 @@ from app.schemas.archives import (
     ArchiveNoCheck,
     ArchiveRead,
     ArchiveReviewRequest,
+    ArchiveReopenRequest,
     ArchiveRevokeRequest,
     ArchiveRevokeResult,
     ArchiveTimelineEntry,
@@ -49,15 +55,18 @@ from app.schemas.archives import (
     GrantsReplace,
     PurgeResult,
     ResponsibilityResult,
+    ArchiveRemindRequest,
 )
 from app.schemas.forms import FormInstanceRead
 from app.schemas.previews import BatchDownloadRequest, PreviewTicketRead, PrintTicketRead
 from app.services import (
+    annual_task_service,
     archive_entry_service,
     archive_service,
     file_service,
     form_service,
     maintenance_chain_service,
+    notification_service,
     preview_service,
 )
 
@@ -85,6 +94,16 @@ _submit_checker = require_permissions("archive:update")
 _review_checker = require_permissions("archive:review")
 # Phase 37：归档档案修改申请（教研室管理员持有，学院/超管另按审核链审）
 _amend_checker = require_permissions("archive:amend")
+# 2026-11-17：「已归档 → 草稿」重新打开（超管 + 学院管理员）。终判在服务层
+# `can_reopen_archive()`（还要看状态 / 是否「修改中」/ 默认数据范围）。
+_reopen_checker = require_permissions("archive:reopen")
+# Phase 233：「当期档案」催办 —— 与维护档案催办同一权限码（`task:manage`）
+_remind_checker = require_permissions("task:manage")
+# 2026-11-17：「认领院系级档案」—— 教研室主任（maintenance:configure）为主，
+# 学院管理员（maintenance:override）也可代认领；终判在服务层 `can_claim_archive()`。
+_claim_checker = require_permissions(
+    "maintenance:configure", "maintenance:override", require_all=False
+)
 # Phase 78 §2.4：归档修改的**第二段**（提交审核）—— 维护档案的管理员（教研室
 # `maintenance:configure` / 学院 `maintenance:override`）本就能改已归档维护档案，
 # 提交动作自然也要放行；项目 / 手工档案仍以 `archive:amend` 为准（服务层再按
@@ -118,6 +137,12 @@ async def search_archives(
     uploader_id: int | None = Query(None, ge=1),
     file_type: str | None = Query(None, max_length=20),
     status: str | None = Query(None, max_length=20),
+    assign_status: str | None = Query(
+        None,
+        pattern="^(assigned|unassigned)$",
+        description="分配状态：unassigned=院系级公共池（待教研室认领）/ assigned=已归属教研室。"
+        "与 status **正交**，两者可同时生效（2026-11-17）",
+    ),
     task_item_id: int | None = Query(None, ge=1),
     source: str | None = Query(
         None,
@@ -164,6 +189,7 @@ async def search_archives(
             uploader_id=uploader_id,
             file_type=file_type,
             status=status,
+            assign_status=assign_status,
             task_item_id=task_item_id,
             source=source,
             archive_type=archive_type,
@@ -346,6 +372,7 @@ async def export_archives(
     uploader_id: int | None = Query(None, ge=1),
     file_type: str | None = Query(None, max_length=20),
     status: str | None = Query(None, max_length=20),
+    assign_status: str | None = Query(None, pattern="^(assigned|unassigned)$"),
     source: str | None = Query(None, pattern=archive_service.SOURCE_FILTER_PATTERN),
     archive_type: str | None = Query(
         None, pattern="^(MAINTENANCE|PROJECT)$", description="档案类型：MAINTENANCE=维护档案 / PROJECT=项目档案"
@@ -369,6 +396,7 @@ async def export_archives(
             uploader_id=uploader_id,
             file_type=file_type,
             status=status,
+            assign_status=assign_status,
             task_item_id=None,
             source=source,
             archive_type=archive_type,
@@ -429,6 +457,119 @@ async def archive_responsibilities(
 # `archive_form_attachment` 表保留，作为文件材料的单文件存储 + 历史快照来源。
 
 
+# --- 学年档案任务（Phase 226）------------------------------------------------ #
+# 静态段 `/archives/annual-task/...` 必须注册在 `/archives/{archive_id}` **之前**，
+# 否则路径参数会把 `annual-task` 当 id 吞掉（与 `/archives/export` 同一坑）。
+@router.get(
+    "/archives/annual-task/preview",
+    response_model=ApiResponse[AnnualTaskPreview],
+    summary="学年档案任务发布前盘点",
+    description=(
+        "Phase 226（2026-11-19 用户口径）：**院系负责人**在项目管理里发布一学年档案任务。"
+        "返回「逐目标：共 N 项 / 已有 M 项 / 本次会新建 N-M 项」。"
+        "`department_ids` 可重复传（本院各教研室）；`include_college=true` 额外给院系本身铺一套。"
+        "教研室主任调用时不传参数即本室；传别室一律 403。"
+    ),
+)
+async def preview_annual_task(
+    year: int = Query(..., ge=2000, le=2100, description="学年起始年"),
+    department_ids: list[int] = Query(default=[], description="下发目标教研室（可多值）"),
+    include_college: bool = Query(False, description="是否同时为院系本身铺一套"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_create_checker),
+) -> dict:
+    data = await annual_task_service.preview(
+        session,
+        principal=principal,
+        year=year,
+        department_ids=department_ids,
+        include_college=include_college,
+    )
+    return success(data.model_dump())
+
+
+@router.post(
+    "/archives/annual-task/publish",
+    response_model=ApiResponse[AnnualTaskPublishResult],
+    summary="发布本学年档案任务（幂等）",
+    description=(
+        "Phase 226：把「本学年 × 目标组织 × 每个可挂档案的末级栏目」铺成一批**草稿**项目档案。"
+        "教研室那套的负责人默认 = 该室主任，院系那套 = 发布人；"
+        "重复发布只补缺口：同 (学年, 组织, 栏目) 已有档案一律跳过，不覆盖已分配负责人。"
+    ),
+)
+async def publish_annual_task(
+    request: Request,
+    year: int = Query(..., ge=2000, le=2100, description="学年起始年"),
+    department_ids: list[int] = Query(default=[], description="下发目标教研室（可多值）"),
+    include_college: bool = Query(False, description="是否同时为院系本身铺一套"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_create_checker),
+) -> dict:
+    data = await annual_task_service.publish(
+        session,
+        principal=principal,
+        year=year,
+        department_ids=department_ids,
+        include_college=include_college,
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump())
+
+
+@router.post(
+    "/archives/batch-assign",
+    response_model=ApiResponse[ArchiveBatchAssignResult],
+    summary="批量分配档案负责人（勾选多条 → 一次分给同一位老师）",
+    description=(
+        "Phase 227（2026-11-19 用户口径）：一学年 81 项逐条分配太慢，允许在档案中心"
+        "勾选多条后一次性分给同一个人。语义为**逐条尽力而为**：每条独立 SAVEPOINT，"
+        "某条撞闸门（审核中 / 已作废 / 未认领 / 非本室成员）只跳过这一条，其余照常完成；"
+        "失败原因逐条回传，界面据此提示。`skipped` = 本来就是这个人（幂等，不算失败）。"
+    ),
+)
+async def batch_assign_archives(
+    payload: ArchiveBatchAssignRequest,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+) -> dict:
+    data = await archive_service.batch_reassign_responsible(
+        session,
+        principal=principal,
+        archive_ids=payload.archive_ids,
+        responsible_user_id=payload.responsible_user_id,
+        meta=request_meta(request.scope),
+    )
+    return success(ArchiveBatchAssignResult(**data).model_dump())
+
+
+@router.post(
+    "/archives/remind",
+    response_model=ApiResponse[dict],
+    summary="催办当期档案（按负责人合并，按天去重）",
+    description=(
+        "Phase 233（2026-11-20 用户口径）：项目中心「当期档案」里有逐条 / 按教研室催办。"
+        "输入是**档案 id**（列表手上只有它），服务端按 `responsible_user_id` 合并成"
+        "「你有 N 项还没交」一人一条；未分配（没有负责人）、审核中、已归档自动跳过。"
+        "可见性与档案列表同源，任一条越权 → 整体 404。"
+    ),
+)
+async def remind_archives(
+    payload: ArchiveRemindRequest,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_remind_checker),
+) -> dict:
+    data = await notification_service.remind_archives(
+        session,
+        principal=principal,
+        archive_ids=payload.archive_ids,
+        note=payload.note,
+    )
+    return success(data)
+
+
 @router.get("/archives/{archive_id}", response_model=ApiResponse[ArchiveDetail], summary="档案详情")
 async def get_archive(
     archive_id: int,
@@ -457,6 +598,34 @@ async def update_archive(
         principal=principal,
         archive_id=archive_id,
         payload=payload,
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump())
+
+
+@router.post(
+    "/archives/{archive_id}/assign",
+    response_model=ApiResponse[ArchiveDetail],
+    summary="分配档案负责人（逐项分配）",
+    description=(
+        "Phase 226（2026-11-19 用户口径）：教研室主任在**档案中心列表里逐项**把档案"
+        "分给本室老师。只改负责人（连带同步 `OWNER` 成员行），**不动**档案内容与审核语义；"
+        "已作废 / 已删除 / 审核中的档案拒绝分配，院系未分配池须先认领。"
+        "闸门与 `can_edit_metadata` 同源：超管，或 `archive:update` 且落默认组织范围。"
+    ),
+)
+async def assign_archive(
+    archive_id: int,
+    payload: ArchiveAssignRequest,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+) -> dict:
+    data = await archive_service.reassign_responsible(
+        session,
+        principal=principal,
+        archive_id=archive_id,
+        responsible_user_id=payload.responsible_user_id,
         meta=request_meta(request.scope),
     )
     return success(data.model_dump())
@@ -657,6 +826,61 @@ async def revoke_archive(
         meta=request_meta(request.scope),
     )
     return success(ArchiveRevokeResult(**data).model_dump(), message="档案已撤销")
+
+
+@router.post(
+    "/archives/{archive_id}/reopen",
+    response_model=ApiResponse[ArchiveDetail],
+    summary="重新打开已归档档案（退回草稿以便直接编辑）",
+    description=(
+        "2026-11-17：把**已归档**档案退回 `draft`，便于整份重填。与「申请修改」不同，"
+        "本动作**不产生新版本、不走审核**，改完需重新提交 → 审核 → 归档。"
+        "仅**超管**与**持 `archive:reopen` 的学院管理员**（本院）可操作；"
+        "已删除、已作废、处于「修改中」、维护已结束的档案一律拒绝。"
+        "动作写入操作日志（`detail.action=reopen`），归档产物与版本链保留。"
+    ),
+)
+async def reopen_archive(
+    archive_id: int,
+    request: Request,
+    payload: ArchiveReopenRequest | None = None,
+    session=Depends(get_session),
+    principal: Principal = Depends(_reopen_checker),
+) -> dict:
+    data = await archive_service.reopen_archive(
+        session,
+        principal=principal,
+        archive_id=archive_id,
+        reason=(payload.reason if payload else None),
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump(), message="档案已退回草稿，可继续编辑")
+
+
+@router.post(
+    "/archives/{archive_id}/claim",
+    response_model=ApiResponse[ArchiveDetail],
+    summary="认领院系级档案到本室",
+    description=(
+        "2026-11-17：档案按组织分级保存 —— 院系保存院系的档案（`assign_status=unassigned`，"
+        "列表显示「未分配」），教研室保存本室的档案，彼此独立。"
+        "教研室主任可把本院公共池里的档案**认领到本室**：归属改为本室、状态转 `assigned`，"
+        "此后只有本室可见可写。别院的公共池不可认领；已分配的档案无需认领。"
+    ),
+)
+async def claim_archive(
+    archive_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_claim_checker),
+) -> dict:
+    data = await archive_service.claim_archive(
+        session,
+        principal=principal,
+        archive_id=archive_id,
+        meta=request_meta(request.scope),
+    )
+    return success(data.model_dump(), message="已认领到本教研室")
 
 
 @router.delete(

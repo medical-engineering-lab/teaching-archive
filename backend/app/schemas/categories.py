@@ -12,6 +12,11 @@ from app.models.enums import RequiredCountMode, RequirementScopeType
 # 填报周期（方案 C 完整版）：semester 会按学期拆成两条任务，其余按学年一条。
 FormFrequency = Literal["annual", "semester", "on_change", "first", "na"]
 
+# 填报类型（2026-11-19）：栏目固有属性，决定这类档案怎么维护。
+#  UPLOAD = 只有文件上传（word）；FORM = 在线表格（多人填 + 一人审）+ 佐证材料；
+#  AUTO   = 由其他表格自动汇总。
+EntryMode = Literal["UPLOAD", "FORM", "AUTO"]
+
 
 def _normalize_extensions(values: list[str] | None) -> list[str] | None:
     if values is None:
@@ -39,6 +44,8 @@ class CategoryCreate(BaseModel):
     annual_required: bool = False
     form_frequency: FormFrequency = "annual"
     allowed_extensions: list[str] | None = None
+    entry_mode: EntryMode = "FORM"
+    needs_evidence: bool = False
 
     @field_validator("name", "code")
     @classmethod
@@ -64,6 +71,8 @@ class CategoryUpdate(BaseModel):
     annual_required: bool | None = None
     form_frequency: FormFrequency | None = None
     allowed_extensions: list[str] | None = None
+    entry_mode: EntryMode | None = None
+    needs_evidence: bool | None = None
 
     @field_validator("allowed_extensions")
     @classmethod
@@ -104,6 +113,8 @@ class CategoryRead(BaseModel):
     annual_required: bool
     form_frequency: FormFrequency = "annual"
     allowed_extensions: list[str] | None = None
+    entry_mode: EntryMode = "FORM"
+    needs_evidence: bool = False
     status: int
     sort_order: int
 
@@ -118,6 +129,10 @@ class CategoryTreeNode(BaseModel):
     required: bool
     annual_required: bool
     form_frequency: FormFrequency = "annual"
+    entry_mode: EntryMode = "FORM"
+    needs_evidence: bool = False
+    # 2026-11-19：该条目有没有 word 空白表模板（决定界面给不给「下载模板」）
+    has_template: bool = False
     status: int
     sort_order: int
     children: list[CategoryTreeNode] = Field(default_factory=list)

@@ -23,6 +23,17 @@
  *   编辑表格 / 申请修改 → **材料清单**（Phase 105 §三「归档文件」页签退役后，文件版本 /
  *   申请修改能力整体下沉到材料清单的展开行与头部；不再有独立的归档文件页签）。
  *
+ * **Phase 234（2026-11-20 用户裁决）**：抽屉新增 `assignmentMode` —— **档案中心**是
+ * 「分配人员」的工作台，不是填报台。传了本标记后，**不是本人负责**的档案一律只读：
+ * 顶部无提交 / 审核 / 重新打开，概览无「编辑信息」，材料清单无新增 / 修改 / 删除 / 改名 /
+ * 申请修改，只剩「看材料 / 预览 / 下载 PDF」。教师端与项目中心不传，行为不变。
+ * 判定按**负责人**而非角色 —— 负责人即填报人，按角色收口会把院系管理员自己的档也锁死。
+ *
+ * **Phase 237（2026-11-20 用户裁决）**：**教研室主任**的档案弹出页**不出现「审核」** ——
+ * 「教研室主任档案弹出页去掉审核按钮，审核工作只在的我的审核中完成」。
+ * 主操作退化为「查看审核进度」；审核一律在项目中心「待我审核」的行内按钮完成
+ * （那里有 Phase 231 的内联填报内容）。学院 / 超管 / 教师不受影响。
+ *
  * 懒加载（Phase 66 §4.2 不变）：各页签组件**自取数据**，`el-tab-pane` 用 `lazy`。
  * 维护档案**默认页签 = 材料清单**（Phase 76：无配置表时退化「附件」），故 Phase 65 的「打开详情即幂等 `ensure`」行为不变。
  */
@@ -39,15 +50,19 @@ import {
   discardDraftArchive,
   submitMaintenanceArchive,
   updateArchive,
+  reopenArchive,
+  claimArchive,
   type ArchiveDetail,
 } from '@/api/archives'
 import { markMemberReady, unconfirmProjectMember } from '@/api/maintenance'
+import { stripLedgerPrefix } from '@/utils/archiveName'
 import { notifyError } from '@/utils/notify'
 import {
   ARCHIVE_TAB_LABELS,
   resolveArchiveTabKeys,
   resolveDefaultTab,
   resolvePrimaryAction,
+  type ArchiveAction,
   type ArchiveActionCode,
   type ArchiveEntrySummary,
   type ArchiveTabKey,
@@ -56,7 +71,6 @@ import { openArchiveEntryForm } from '@/utils/archiveNavigation'
 import {
   archiveStatusTagWithAmend,
   archiveStatusTextWithAmend,
-  archiveTypeLabel,
 } from '@/utils/archiveStatus'
 import { useAuthStore } from '@/stores/auth'
 import ArchivePrimaryAction from '@/components/ArchivePrimaryAction.vue'
@@ -88,9 +102,27 @@ const props = withDefaults(defineProps<{
    * “我维护的档案”等项目档案入口传 false，只关闭详情，不触发放弃草稿。
    */
   allowDiscardDraft?: boolean
+  /**
+   * Phase 234（2026-11-20 用户裁决）：**档案例中心的「分配视图」**。
+   *
+   * 用户原话：
+   * > 档案中心中的档案标题不能点开填写内容，这个只是分配人员，不能编辑档案
+   *
+   * 口径：**分配视图下，不是本人负责的档案一律只读** —— 标题仍可点开
+   * （看概览 / 材料 / 历史 / 流转，能预览和下载 PDF），但顶部没有提交 / 审核 / 重新打开，
+   * 概览没有「编辑信息」，材料清单没有新增 / 修改 / 删除 / 改名。
+   *
+   * 为什么是「按负责人」而不是「按角色」：**负责人即填报人**（维护档案与项目档案同此口径），
+   * 院系管理员发布的院系级档案负责人就是他自己 —— 按角色收口会把他自己的档也锁死；
+   * 按负责人收口则天然满足「别人分到的档我只看不动」，教师端也因此零改动。
+   *
+   * 教师端 / 项目中心（填报主战场）**不传**本标记 → 行为与 Phase 233 完全一致。
+   */
+  assignmentMode?: boolean
 }>(), {
   // Vue 会把缺省的 Boolean prop 强转为 false；手动上传入口必须显式默认 true。
   allowDiscardDraft: true,
+  assignmentMode: false,
 })
 
 const emit = defineEmits<{
@@ -126,6 +158,16 @@ const archiveRequiresReview = computed(() => detail.value?.requires_review === t
 const isDeptAdmin = computed(
   () => !isSuper.value && authStore.hasPermission('maintenance:configure'),
 )
+/**
+ * Phase 237：**教研室主任**（`DEPARTMENT_ADMIN` 且非超管）。
+ *
+ * 只用于「档案弹出页不给审核」这一条裁决 —— 不是新的权限口径
+ * （按钮显隐仍只读后端 `can_*`，这里是在后端给的能力之上**再收一层产品约束**）。
+ * 角色互斥（教研室 / 学院 / 超管 / 教师不叠加），所以不必再排除 `COLLEGE_ADMIN`。
+ */
+const isDeptDirector = computed(
+  () => !isSuper.value && authStore.roles.includes('DEPARTMENT_ADMIN'),
+)
 const isMaintenance = computed(() => detail.value?.archive_type === 'MAINTENANCE')
 const isManagement = computed(
   () =>
@@ -133,6 +175,38 @@ const isManagement = computed(
     authStore.roles.includes('COLLEGE_ADMIN') ||
     authStore.roles.includes('DEPARTMENT_ADMIN'),
 )
+
+/**
+ * Phase 234：**只读查看态**（分配视图 + 不是本人负责的档案）。
+ *
+ * 判定放在抽屉内部（而不是父级传一个 `readonly`）：父级打开详情时只有列表行数据，
+ * 「负责人是不是我」要等 `GET /archives/{id}` 回来才知道。详情未就绪时先按可写渲染，
+ * 拿到 detail 后再收紧 —— 中间不闪错（按钮只多不少一次）。
+ */
+const readOnly = computed(() => {
+  if (!props.assignmentMode) return false
+  const current = detail.value
+  if (!current) return false
+  const me = authStore.profile.id
+  return me === null || current.responsible_user_id !== me
+})
+
+/**
+ * Phase 234：只读态**仍可执行**的动作码 —— 只有「切到材料清单看内容」与「看审核进度」，
+ * 其余（提交项目 / 提交维护档案 / 提交修改 / 审核 / 确认 / 取消确认）一律不渲染。
+ */
+const READONLY_ACTION_CODES: ArchiveActionCode[] = ['view_content', 'view_timeline']
+
+/**
+ * Phase 237：教研室主任在档案弹出页的**替代主操作**（替代「审核」）。
+ * 单独声明成一个 `ArchiveAction`，别在 computed 里写字面量 —— 字面量会被推成 `string`，
+ * `vue-tsc` 会在 `ArchivePrimaryAction` 的 `:action` 上直接报 TS2322。
+ */
+const VIEW_TIMELINE_ACTION: ArchiveAction = {
+  code: 'view_timeline',
+  label: '查看审核进度',
+  type: 'primary',
+}
 
 /**
  * 页签集合。
@@ -144,9 +218,11 @@ const tabs = computed<ArchiveTabKey[]>(() =>
   resolveArchiveTabKeys(detail.value?.archive_type, { hasForm: detail.value?.has_form }),
 )
 
-/** 详情页标题：编号 + 名称。 */
+/** 详情页标题：编号 + 名称。名称去掉自动生成的「台账-」前缀（2026-11-19 用户反馈）。 */
 const title = computed(() =>
-  detail.value ? `${detail.value.archive_no} ${detail.value.name}` : '档案详情',
+  detail.value
+    ? `${detail.value.archive_no} ${stripLedgerPrefix(detail.value.name)}`
+    : '档案详情',
 )
 
 /* ------------------- 归档后「申请修改」入口（Phase 105 迁移） ------------------- */
@@ -164,6 +240,8 @@ const canRequestAmend = computed(
     detail.value?.status === 'archived' &&
     !inAmendDraft.value &&
     !isSuper.value &&
+    // Phase 234：分配视图的只读态不提供「申请修改」（那是编辑类写入）。
+    !readOnly.value &&
     authStore.hasPermission('archive:amend'),
 )
 
@@ -171,7 +249,7 @@ const canRequestAmend = computed(
 const primaryAction = computed(() => {
   const current = detail.value
   if (!current) return null
-  return resolvePrimaryAction({
+  const action = resolvePrimaryAction({
       can_confirm_member: detail.value?.can_confirm_member === true,
       confirm_blocked_reason: detail.value?.confirm_blocked_reason ?? null,
       member_id: detail.value?.member_id ?? null,
@@ -182,6 +260,18 @@ const primaryAction = computed(() => {
     detail: current,
     entry: isMaintenance.value ? entrySummary.value : null,
   })
+  if (!action) return null
+  // Phase 234：只读态只放行「纯看」的动作码（切页签 / 看进度）。
+  // 提交 / 审核 / 确认 / 提交修改 一律不渲染 —— 档案中心不是填报的地方。
+  if (readOnly.value && !READONLY_ACTION_CODES.includes(action.code)) return null
+  // Phase 237（2026-11-20 用户裁决）：**教研室主任的档案页不出现「审核」**。
+  // 用户原话：「教研室主任档案弹出页去掉审核按钮，审核工作只在的我的审核中完成」。
+  // 详情抽屉只负责看；审核统一走项目中心「待我审核」的行内「审核」按钮（含内联填报内容）。
+  // 主操作退化成「查看审核进度」，别让右上角空着（空着会让人以为按钮丢了）。
+  if (isDeptDirector.value && action.code === 'review') {
+    return VIEW_TIMELINE_ACTION
+  }
+  return action
 })
 
 /* ------------------------------ 加载 ------------------------------ */
@@ -224,6 +314,98 @@ watch(
   },
   { immediate: true },
 )
+
+/* ------------------- 重新打开（已归档 → 草稿，2026-11-17） ------------------- */
+const reopenBusy = ref(false)
+
+/**
+ * 把**已归档**档案退回草稿，便于整份重填。
+ *
+ * 与「申请修改」的区别：不生成新版本、不走审核；退回后重新变回可编辑草稿，
+ * 改完须重新提交 → 审核 → 归档。按钮显隐**只读**后端能力位 `can_reopen`
+ * （与 `reopen_archive()` 服务层闸门同源），前端不拼角色 / 权限码。
+ */
+async function onReopenArchive(): Promise<void> {
+  const current = detail.value
+  if (!current) return
+  let reason = ''
+  try {
+    const result = await ElMessageBox.prompt(
+      '档案将退回「草稿」状态，可直接编辑。改完后需要重新提交、重新审核并归档；原归档版本与 PDF 会保留。',
+      '重新打开已归档档案',
+      {
+        type: 'warning',
+        confirmButtonText: '退回草稿',
+        cancelButtonText: '取消',
+        inputPlaceholder: '退回原因（可选，写入操作日志）',
+        inputValue: '',
+        closeOnClickModal: false,
+      },
+    )
+    reason = (result.value || '').trim()
+  } catch {
+    return
+  }
+  reopenBusy.value = true
+  try {
+    await reopenArchive(current.id, reason || undefined)
+    // 写接口返回体不带能力位（约定：写后重拉详情），退回草稿后按钮 / 页签全按新状态重算。
+    detail.value = await getArchive(current.id)
+    dataToken.value += 1
+    ElMessage.success('已退回草稿，可以继续编辑')
+    emit('changed')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '重新打开失败')
+  } finally {
+    reopenBusy.value = false
+  }
+}
+
+/* --------------------- 认领到本室（院系级未分配 → 本室，2026-11-17） --------------------- */
+const claimBusy = ref(false)
+
+/**
+ * 把「院系级未分配」档案认领到本教研室。
+ *
+ * 背景：档案按组织分级隔离 —— 院系保存院系的档案，教研室保存教研室的档案，彼此独立。
+ * 新建时若直接挂在学院层级（`department_id === college_id`），会进「公共池」
+ * （`assign_status = 'unassigned'`），本院所有教研室主任**只读可见**；认领后
+ * `department_id` 改成本室、`assign_status` 转 `assigned`，此后只有本室可见可写。
+ *
+ * 按钮显隐**只读**后端能力位 `can_claim`（与 `can_claim_archive()` 同源），不拼角色。
+ */
+async function onClaimArchive(): Promise<void> {
+  const current = detail.value
+  if (!current) return
+  try {
+    await ElMessageBox.confirm(
+      `认领后本档案归入「${authStore.profile.departmentName || '本教研室'}」，其他教研室将不再看到它；` +
+        '此操作不可自行撤回，如需退回公共池请联系学院管理员。',
+      '认领到本教研室',
+      {
+        type: 'warning',
+        confirmButtonText: '确认认领',
+        cancelButtonText: '取消',
+        closeOnClickModal: false,
+      },
+    )
+  } catch {
+    return
+  }
+  claimBusy.value = true
+  try {
+    await claimArchive(current.id)
+    // 写接口返回体不带能力位（约定：写后重拉详情），认领后归属 / 按钮 / 页签全按新状态重算。
+    detail.value = await getArchive(current.id)
+    dataToken.value += 1
+    ElMessage.success('已认领到本教研室')
+    emit('changed')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '认领失败')
+  } finally {
+    claimBusy.value = false
+  }
+}
 
 /* --------------------------- 主操作分发 --------------------------- */
 /**
@@ -272,6 +454,13 @@ let allowFormNavigation = false
 async function openEditContent(formInstanceId?: number | null): Promise<void> {
   const current = detail.value
   if (!current) return
+  // Phase 234：只读态把「修改」一律降级成只读预览 —— 分配视图不许改内容，
+  // 但材料仍然要能点开看（`FormFillView` 既有 `review=1` 只读能力）。
+  if (readOnly.value) {
+    const target = formInstanceId ?? entrySummary.value?.form_instance_id ?? null
+    if (target !== null) await openViewContent(target)
+    return
+  }
   allowFormNavigation = true
   try {
     const failure = await openArchiveEntryForm(router, {
@@ -316,6 +505,8 @@ async function openViewContent(formInstanceId: number): Promise<void> {
 }
 
 async function runPrimaryAction(code: ArchiveActionCode): Promise<void> {
+  // Phase 234：只读态只放行纯看动作（按钮本就不渲染，这里是第二道闸）。
+  if (readOnly.value && !READONLY_ACTION_CODES.includes(code)) return
   switch (code) {
     case 'submit_maintenance':
       await onSubmitMaintenance()
@@ -388,7 +579,7 @@ const editForm = reactive({
  * 概览页连「编辑信息」入口都不再渲染（`ArchiveOverviewTab` 的 2026-10-13 口径），
  * 所以这里的只读分支实际只剩「曾拿到权限、随后被收回」的边角场景 —— 逻辑保留不动。
  */
-const editReadonly = computed(() => !detail.value?.can_edit_metadata)
+const editReadonly = computed(() => readOnly.value || !detail.value?.can_edit_metadata)
 const editDialogTitle = computed(() =>
   editReadonly.value ? '查看档案信息' : '编辑档案信息',
 )
@@ -766,23 +957,64 @@ defineExpose({ refresh })
   >
     <div v-loading="loading" class="detail-body">
       <template v-if="detail">
-        <!-- 顶部：状态 + **唯一**主操作（没有「更多」） -->
+        <!--
+          顶部：状态 + **唯一**主操作（没有「更多」）。
+          2026-11-18（用户裁决「只显示档案标题和编号」）：**删掉类型标签与重复的编号**——
+          抽屉标题已经是「编号 + 名称」，再挂一个 `<span class="head-no">` 就是同一串字印两遍；
+          类型（项目/维护档案）在列表卡片上已经有了，抽屉里不必复述。
+          状态标签与「未分配」保留（用户明确要求状态可见），其余属性移到「概览」页签。
+        -->
         <div class="detail-head">
           <div class="head-tags">
-            <el-tag size="small" type="info">{{ archiveTypeLabel(detail.archive_type) }}</el-tag>
             <el-tag size="small" :type="archiveStatusTagWithAmend(detail.status, detail.review_kind)">
               <!-- Phase 105 §八.2：维护档案的 draft 也显示「草稿」（删掉「进行中」别名）；
                    **Phase 130 §A5**：处于「修改中」（`ARCHIVE_AMEND_DRAFT`）时显式标注
                    「已归档 · 修改中」——此前该状态只在抽屉里驱动一个按钮，tag 上看不出来。 -->
               {{ archiveStatusTextWithAmend(detail.status, detail.review_kind) }}
             </el-tag>
-            <span class="head-no">{{ detail.archive_no }}</span>
+            <!--
+              2026-11-17：院系级公共池标记 —— 档案挂在学院层级（`department_id === college_id`）
+              且 `assign_status = 'unassigned'`。本院教研室主任只读可见，可「认领到本室」。
+            -->
+            <el-tag v-if="detail.assign_status === 'unassigned'" size="small" type="warning">
+              未分配
+            </el-tag>
+            <!--
+              Phase 234：「分配视图 + 不是本人负责」→ 只读。挂一个标记让用户知道
+              **为什么**按钮不见了（否则会被当成功能丢失），而不是只默默少一排按钮。
+            -->
+            <el-tag v-if="readOnly" size="small" type="info" class="readonly-tag">
+              只读查看
+            </el-tag>
           </div>
           <div class="head-actions">
             <!--
               Phase 168：顶部**只有**主操作 —— 档案级的下载 / 删除 / 恢复 / 永久删除
               已迁到列表卡片，抽屉不再渲染任何额外动作。
+              2026-11-17：新增两个**次操作**，显隐全部只读后端能力位，前端不拼角色：
+                · 「认领到本室」`can_claim`（院系级未分配 → 本室，本院教研室主任）
+                · 「重新打开」`can_reopen`（已归档 → 草稿，超管 / 本院学院管理员）
             -->
+            <el-button
+              v-if="detail?.can_claim"
+              size="small"
+              type="primary"
+              plain
+              :loading="claimBusy"
+              title="把院系级未分配档案拉到本教研室；认领后只有本室可见可写"
+              @click="onClaimArchive"
+            >
+              认领到本室
+            </el-button>
+            <el-button
+              v-if="detail?.can_reopen && !readOnly"
+              size="small"
+              :loading="reopenBusy"
+              title="把已归档档案退回草稿直接编辑；改完需重新提交审核归档"
+              @click="onReopenArchive"
+            >
+              重新打开
+            </el-button>
             <ArchivePrimaryAction :action="primaryAction" :busy="amendSubmitting || archiveSubmitting" @action="runPrimaryAction" />
           </div>
         </div>
@@ -799,7 +1031,7 @@ defineExpose({ refresh })
               v-if="key === 'overview'"
               :detail="detail"
               :in-amend-draft="inAmendDraft"
-              :can-edit-metadata="Boolean(detail.can_edit_metadata)"
+              :can-edit-metadata="Boolean(detail.can_edit_metadata) && !readOnly"
               @edit-info="openEditInfo"
             />
             <ArchiveContentTab
@@ -811,10 +1043,13 @@ defineExpose({ refresh })
               :archive-status="detail.status"
               :review-kind="detail.review_kind"
               :can-request-amend="canRequestAmend"
+              :readonly="readOnly"
               :responsible-user-id="detail.responsible_user_id"
               :responsible-name="detail.responsible_name"
               :management="isManagement"
               :missing-entry-ids="detail.submit_maintenance_missing_entry_ids ?? []"
+              :category-code="detail.category_code ?? null"
+              :has-template="Boolean(detail.has_template)"
               @entry-change="onEntryChange"
               @edit-content="openEditContent"
               @view-content="openViewContent"
@@ -973,11 +1208,6 @@ defineExpose({ refresh })
   display: flex;
   align-items: center;
   gap: 4px;
-}
-
-.head-no {
-  font-size: 12px;
-  color: var(--el-text-color-secondary);
 }
 
 .detail-tabs {

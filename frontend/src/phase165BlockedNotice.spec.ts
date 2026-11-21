@@ -93,22 +93,15 @@ describe('Phase 165G：两个面板共用同一份文案与判据', () => {
     expect(CONFIG).not.toContain('条已提交/归档记录')
   })
 
-  it('自建页同样读 `blocked_details` 并用共用文案渲染', () => {
-    expect(PANEL).toContain('result?.blocked_details')
-    expect(PANEL).toContain('describeBlocked(')
-    expect(PANEL).toContain('summary.blocked.push')
-  })
-
-  it('自建页 blocked 分支排在 skipped 之前 —— 否则「坏账」会被说成「你在维护中」', () => {
-    // Phase 175：不再是一条 if/else 链，而是「结果弹窗里先列挡路的表，再说跳过」——
-    // 顺序仍然重要：先说「没建成、因为旧档案挡住」，才轮到「跳过的是你在办的那份」。
-    const blockedAt = PANEL.indexOf('未创建（旧档案挡路）')
-    const skippedAt = PANEL.indexOf('跳过的是你已有同类维护记录的表')
-    expect(blockedAt).toBeGreaterThan(-1)
-    expect(skippedAt).toBeGreaterThan(-1)
-    expect(blockedAt).toBeLessThan(skippedAt)
-    // 旧写法（把 blocked 塞进 `skippedCount` 之后的 else 分支）必须消失
-    expect(PANEL).not.toContain('skippedCount > 0')
+  it('Phase 239：自建页的「新增维护档案」入口已下线，不再有 blocked 提示', () => {
+    // 用户 2026-11-20 裁决：「我维护的档案」去掉「配置我的维护档案」—— 档案改由院系
+    // 发布学年任务时铺开（Phase 226/238），老师不再自己配表，这条判重提示在本页没有触发点。
+    // 只看渲染区与脚本里的调用，文件头注释会引用用户原话（含「配置我的维护档案」四个字）
+    expect(PANEL).not.toContain('createSelfAssignments')
+    expect(PANEL).not.toContain('openCreate')
+    expect(PANEL).not.toContain('MaintenanceFormPicker')
+    // 管理端的「维护档案配置」仍然保留这条链路（上面几个用例在钉它）
+    expect(CONFIG).toContain('blocked_details ?? []')
   })
 
   it('配置页把「被挡住」与「已生成」分开交代（不并进成功数）', () => {
@@ -138,15 +131,11 @@ describe('Phase 165H：只有计数、没有明细时不留空白弹窗', () => 
     expect(blockedCountNotice(-1)).toBe('')
   })
 
-  it('两个面板都在明细为空时回落到计数文案', () => {
-    for (const src of [CONFIG, PANEL]) {
-      expect(src).toContain('blockedCountNotice(')
-    }
-    // 自建页：明细不够时也要补一条计数文案 —— 有明细的仍走那条说全「档案号 / 状态 / 截止」的
-    expect(PANEL).toContain('blockedTotal > details.length')
+  it('下发链路在明细为空时回落到计数文案（Phase 239 起只有管理端还有这条路）', () => {
+    expect(CONFIG).toContain('blockedCountNotice(')
     // 旧写法（直接把 `blockedNotice()` 塞进 toast、明细为空就弹空白）必须消失
-    for (const src of [CONFIG, PANEL]) {
-      expect(src).not.toContain('message: `${blockedNotice(')
-    }
+    expect(CONFIG).not.toContain('message: `${blockedNotice(')
+    // 自建页已无该入口（见上一个用例）
+    expect(PANEL).not.toContain('blockedCountNotice(')
   })
 })

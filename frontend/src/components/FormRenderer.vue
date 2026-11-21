@@ -11,19 +11,33 @@
  * 原则：网页负责好用（如表18-1 学时拆两列），PDF 负责规范（渲染时合并回原版式）。
  */
 import { computed, ref, watch } from 'vue'
+import { ElMessage } from 'element-plus'
 import {
   computeMatrixCells,
+  deleteFieldAttachment,
+  downloadFieldAttachment,
+  fetchFieldAttachmentBlob,
   matrixCellKey,
   matrixOptions,
+  uploadFieldAttachment,
+  type FieldAttachmentRef,
   type FormFieldDef,
 } from '@/api/forms'
 import RichTextField from '@/components/RichTextField.vue'
+import { attachmentRefOf, attachmentSizeText } from '@/utils/fieldAttachment'
+import { usePdfPreview } from '@/composables/usePdfPreview'
+import { notifyError } from '@/utils/notify'
 
 const props = defineProps<{
   fields: FormFieldDef[]
   formType: string
   modelValue: Record<string, unknown> | null
   editable: boolean
+  /**
+   * Phase 241：表单实例 id —— **附件列上传佐证 PDF 必填**。
+   * 不传时附件列退化为只读展示（老调用方 / 配置中心预览不受影响）。
+   */
+  instanceId?: number | null
   /** Phase 173：只读**预览**（配置中心「该表长什么样」）。与 `editable=false` 正交：
    *  后者是"有数据但不能改"，前者是"空表结构长什么样"。 */
   preview?: boolean
@@ -53,7 +67,33 @@ function syncRows(): void {
 }
 
 function emitRows(): void {
-  emit('update:modelValue', { rows: rows.value })
+  emit('update:modelValue', { rows: withSerials(rows.value) })
+}
+
+/**
+ * 「序号」列（Phase 230）：`el-table` 本来就有自增行号列，字段配置里再放一个可编辑的
+ * 「序号」就是两个序号列并排（截图里两行都填 1，还是错的）。
+ *
+ * 处理办法：这一列**不进表格**（行号列已经表达它了），但提交时按行号自动写进
+ * `content` —— PDF 里「序号」有值，老师也没机会填错。
+ */
+const serialKeys = computed(
+  () =>
+    new Set(
+      props.fields.filter((f) => (f.label ?? '').trim() === '序号').map((f) => f.key),
+    ),
+)
+
+/** 实际渲染的列（去掉序号那类字段）。 */
+const tableColumns = computed(() => props.fields.filter((f) => !serialKeys.value.has(f.key)))
+
+function withSerials(list: FormRow[]): FormRow[] {
+  if (serialKeys.value.size === 0) return list
+  return list.map((row, index) => {
+    const next = { ...row }
+    for (const key of serialKeys.value) next[key] = String(index + 1)
+    return next
+  })
 }
 
 /** 预览态给一行空格子：让人看见"这张表有几列、每列填什么"，但不可增删。 */
@@ -70,6 +110,107 @@ function addRow(): void {
 function removeRow(index: number): void {
   rows.value.splice(index, 1)
   emitRows()
+}
+
+/* ---------------------------------------------------------------------------
+ * Phase 241：附件列（`field_type='attachment'`）—— 一格一份 PDF
+ * ------------------------------------------------------------------------- */
+
+/** 预览用全局弹窗（挂 `MainLayout`，全站唯一实例）。 */
+const pdfPreview = usePdfPreview()
+/** 正在上传的格子（`<行>-<字段>`），只用来给那一格转圈，别整表禁用。 */
+const uploadingCell = ref<string | null>(null)
+
+/** 取某行某列的附件引用；不是对象（老数据 / 空）就是没有。 */
+function attachmentRef(row: FormRow | undefined, field: FormFieldDef): FieldAttachmentRef | null {
+  return attachmentRefOf(row, field.key)
+}
+
+/** 这一格是不是正在上传（模板里只给那一格转圈）。 */
+function isUploading(index: number, fieldKey: string): boolean {
+  return uploadingCell.value === `${index}-${fieldKey}`
+}
+
+/**
+ * 选文件（**原生 input**，不走 `el-upload`）——
+ * Phase 240 刚把材料清单里的隐藏 `el-upload` 拆掉，这里不再引入第二套上传组件形态。
+ */
+function pickAttachment(index: number, field: FormFieldDef): void {
+  if (!props.instanceId) {
+    ElMessage.warning('缺少表单实例，暂时无法上传；请刷新页面后重试')
+    return
+  }
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'application/pdf,.pdf'
+  input.onchange = () => {
+    const file = input.files?.[0]
+    if (file) void uploadAttachment(index, field, file)
+  }
+  input.click()
+}
+
+async function uploadAttachment(
+  index: number,
+  field: FormFieldDef,
+  file: File,
+): Promise<void> {
+  const instanceId = props.instanceId
+  if (!instanceId) return
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    ElMessage.warning('佐证只接受 PDF 文件')
+    return
+  }
+  const cellKey = `${index}-${field.key}`
+  const current = attachmentRef(rows.value[index], field)
+  uploadingCell.value = cellKey
+  try {
+    // 已有附件 → 带 `replace_attachment_id`：后端软删旧行，避免反复换文件把存储撑大
+    const created = await uploadFieldAttachment(
+      instanceId,
+      field.key,
+      file,
+      current?.attachment_id ?? null,
+    )
+    const row = rows.value[index]
+    if (row) row[field.key] = created
+    emitRows()
+    ElMessage.success('已上传佐证 PDF，记得点「保存」')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '上传佐证失败')
+  } finally {
+    uploadingCell.value = null
+  }
+}
+
+async function removeAttachment(index: number, field: FormFieldDef): Promise<void> {
+  const current = attachmentRef(rows.value[index], field)
+  if (!current) return
+  try {
+    await deleteFieldAttachment(current.attachment_id)
+    const row = rows.value[index]
+    if (row) row[field.key] = null
+    emitRows()
+    ElMessage.success('已删除佐证，记得点「保存」')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '删除佐证失败')
+  }
+}
+
+/** 点文件名 → 内联预览 PDF（与档案详情同一套全局预览弹窗）。 */
+async function openAttachment(row: FormRow | undefined, field: FormFieldDef): Promise<void> {
+  const ref = attachmentRef(row, field)
+  if (!ref) return
+  try {
+    await pdfPreview.openPdfPreview({
+      title: ref.file_name,
+      load: () => fetchFieldAttachmentBlob(ref.attachment_id),
+      download: () => downloadFieldAttachment(ref.attachment_id, ref.file_name),
+      downloadLabel: '下载佐证',
+    })
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '打开佐证失败')
+  }
 }
 
 // ------------------------------ 矩阵 ------------------------------------ //
@@ -187,6 +328,19 @@ function hintOf(field: FormFieldDef): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
+/**
+ * 输入框占位提示（Phase 230）：`options.placeholder` 优先，退回 `ui_hint`。
+ *
+ * 行表（重复表）模式下没有地方挂灰字提示 —— 表格单元格里加一行说明会把行高撑歪，
+ * 所以「起止时间」这类有固定写法的字段改为**把格式写在输入框 placeholder 里**，
+ * 与后端 `options.pattern` 的校验配套：看得见的要求 + 提交时的硬校验。
+ */
+function placeholderOf(field: FormFieldDef): string {
+  const value = (field.options ?? {}).placeholder
+  if (typeof value === 'string' && value.trim()) return value.trim()
+  return hintOf(field)
+}
+
 /** 长文本/富文本独占整行，其余短字段两列并排（表 23 的固定信息就是一排）。 */
 function isWideField(field: FormFieldDef): boolean {
   return field.field_type === 'textarea' || richFieldKeys.value.has(field.key)
@@ -229,7 +383,7 @@ watch(
       <el-table :data="displayRows" border size="small">
         <el-table-column type="index" label="序号" width="60" align="center" />
         <el-table-column
-          v-for="field in fields"
+          v-for="field in tableColumns"
           :key="field.key"
           :min-width="field.field_type === 'textarea' ? 220 : 130"
         >
@@ -267,17 +421,56 @@ watch(
               style="width: 100%"
               @update:model-value="(v: string | undefined) => { rows[$index][field.key] = v ?? null; emitRows() }"
             />
+            <!-- Phase 241：附件列（佐证 PDF）—— 一格一份；只读态只看文件名（点了能预览）。
+                 上传走**原生 input**，不再引入第二套 `el-upload` 形态。 -->
+            <div v-else-if="field.field_type === 'attachment'" class="attach-cell">
+              <template v-if="attachmentRef(displayRows[$index], field)">
+                <el-button
+                  link
+                  type="primary"
+                  size="small"
+                  class="attach-name"
+                  :title="`${attachmentRef(displayRows[$index], field)?.file_name}（${attachmentSizeText(attachmentRef(displayRows[$index], field)!)}）`"
+                  @click.stop="openAttachment(displayRows[$index], field)"
+                >
+                  {{ attachmentRef(displayRows[$index], field)?.file_name }}
+                </el-button>
+                <el-button
+                  v-if="canEdit"
+                  link
+                  type="danger"
+                  size="small"
+                  class="attach-del"
+                  @click.stop="removeAttachment($index, field)"
+                >
+                  删除
+                </el-button>
+              </template>
+              <el-button
+                v-else-if="canEdit"
+                size="small"
+                plain
+                class="attach-upload"
+                :loading="isUploading($index, field.key)"
+                @click.stop="pickAttachment($index, field)"
+              >
+                上传 PDF
+              </el-button>
+              <span v-else class="attach-empty">—</span>
+            </div>
             <el-input
               v-else-if="field.field_type === 'textarea'"
               :model-value="(displayRows[$index]?.[field.key] as string | null) ?? ''"
               type="textarea"
               :autosize="{ minRows: 1, maxRows: 4 }"
+              :placeholder="placeholderOf(field)"
               :disabled="!canEdit"
               @update:model-value="(v: string) => { rows[$index][field.key] = v; emitRows() }"
             />
             <el-input
               v-else
               :model-value="(displayRows[$index]?.[field.key] as string | null) ?? ''"
+              :placeholder="placeholderOf(field)"
               :disabled="!canEdit"
               @update:model-value="(v: string) => { rows[$index][field.key] = v; emitRows() }"
             />
@@ -384,12 +577,14 @@ watch(
             :model-value="(fieldValue(field) as string | null) ?? ''"
             type="textarea"
             :rows="isPreview ? 6 : 10"
+            :placeholder="placeholderOf(field)"
             :disabled="!canEdit"
             @update:model-value="(v: string) => setFieldValue(field, v)"
           />
           <el-input
             v-else
             :model-value="(fieldValue(field) as string | null) ?? ''"
+            :placeholder="placeholderOf(field)"
             :disabled="!canEdit"
             @update:model-value="(v: string) => setFieldValue(field, v)"
           />

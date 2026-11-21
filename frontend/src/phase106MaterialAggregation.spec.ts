@@ -260,7 +260,7 @@ function versionColumnButton(wrapper: Wrapper) {
 
 /** 读源码（源码审查用；Windows 下去掉 URL 前导斜杠）。 */
 function sourceOf(rel: string): string {
-  return readFileSync(new URL(rel, import.meta.url).pathname.replace(/^\/+/, ''), 'utf-8')
+  return readFileSync(decodeURIComponent(new URL(rel, import.meta.url).pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 /** 去掉注释再断言（组件 JSDoc 会文档化旧符号，裸断言会误红）。 */
@@ -459,7 +459,7 @@ describe('Phase 108 §六.4/§六.5：行内「历史」块删除，「历史记
 describe('Phase 154：读模型契约（一份材料 = 一个文件）', () => {
   it('`ArchiveEntryAttachment` 行模型已随附件下线删除', () => {
     const raw = readFileSync(
-      new URL('./api/archiveEntries.ts', import.meta.url).pathname.replace(/^\/+/, ''),
+      decodeURIComponent(new URL('./api/archiveEntries.ts', import.meta.url).pathname).replace(/^\/+/, ''),
       'utf-8',
     )
     // ⚠️ 只钉**行模型**；ArchiveEntryAttachmentSnapshot（revision 的历史快照）仍在 ——

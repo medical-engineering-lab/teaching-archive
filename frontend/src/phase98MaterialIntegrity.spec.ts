@@ -3,11 +3,12 @@
  *
  * 覆盖 §13.2 五条：
  * 1. `MyMaintenancePanel` 遇 `item_id === null` 不再只弹死提示 —— 显示「修复 / 重试」入口；
- * 2. 两个「建材料」入口（新增材料 / 上传文件）**只读后端能力位** `can_add_entry`
+ * 2. 两个「建材料」入口（新增材料 / 上传文件）曾**只读后端能力位** `can_add_entry`
  *    （前端不判角色 / 状态）—— Phase 98 §13.2 当时的结论是「已归档一律不显示」，
  *    **Phase 126 §1.1 起已归档对管理员放开**（后端下 true）→ 前端**零改动**；
- *    **Phase 130 §B1 起两个入口合并为一个 `+ 新增材料 ▾` 下拉**（触发按钮仍只看能力位），
- *    本组断言（能力位唯一来源 + 下拉两项）随之更新，不是删断言；
+ *    Phase 130 §B1 曾把两个入口合并成一个 `+ 新增材料 ▾` 下拉；
+ *    **Phase 240 用户裁决该入口与行内「上传文件」重复 → 整体下线**，
+ *    本组断言随之翻转为「入口与能力位都不得回归」（不是删断言）；
  * 3. `finalized` item 不显示普通「撤销」（前端先判终态集合，后端同样 400）；
  * 4. `delete_mode === 'review'` 删除文案正确（**登记待删**；2026-10-17 DR-013 起送审走「提交修改并审核」）；
  * 5. `delete_mode === 'direct'` 删除文案正确（删除后不可恢复）。
@@ -19,7 +20,7 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
 }
 
@@ -51,18 +52,20 @@ describe('Phase 98 §13.2-1 item_id === null 不再提供用户端修复', () =>
   })
 })
 
-describe('Phase 98 §13.2-2 已归档档案不显示「新增材料 / 上传文件」', () => {
-  it('Phase 105 §三/§五 + Phase 121 + **Phase 130 §B1**：两个入口都只读后端能力位，且合并为一个 `+ 新增材料 ▾` 下拉', () => {
-    // Phase 130 §B1（甲）：两个入口**合并**成一个下拉 —— 触发按钮的显隐只看能力位 `canAddEntry`。
-    expect(ENTRY_CONTENT).toContain('v-if="canAddEntry"')
-    // 「新建空白材料（绑表）」= 有表才建得出（无表档案没有可绑的表，后端会 400）→ 该项 `!attachmentOnly`。
-    expect(ENTRY_CONTENT).toContain('<el-dropdown-item v-if="!attachmentOnly" command="form">')
-    // 「上传文件建材料」= 两种档案形态**共有**（Phase 130 §B1 恢复；Phase 121 曾把它限死成仅附件档案）。
-    expect(ENTRY_CONTENT).toContain('command="upload"')
+describe('Phase 98 §13.2-2 / Phase 240：材料清单头部不再有建材料入口', () => {
+  it('Phase 240：`+ 新增材料 ▾` 与档案级能力位 `can_add_entry` 一起从 UI 退场', () => {
+    // Phase 105 §三/§五 → Phase 121 → Phase 130 §B1 都在调「头部入口怎么摆」；
+    // Phase 240 用户裁决它与行内「上传文件」重复 → 整体下线（能力位随之无 UI 消费点）。
+    expect(ENTRY_CONTENT).not.toContain('v-if="allowAddEntry"')
+    expect(ENTRY_CONTENT).not.toContain('allowAddEntry')
+    expect(ENTRY_CONTENT).not.toContain('canAddEntry')
+    expect(ENTRY_CONTENT).not.toContain('command="upload"')
+    expect(ENTRY_CONTENT).not.toContain('command="form"')
+    expect(ENTRY_CONTENT).not.toContain('attachmentOnly')
   })
 
-  it('`canAddEntry` 唯一来源 = `capabilities.can_add_entry`（前端不判角色 / 状态）', () => {
-    expect(ENTRY_CONTENT).toContain('canAddEntry.value = Boolean(ensured?.capabilities?.can_add_entry)')
+  it('Phase 240：`capabilities.can_add_entry` 不再被读（前端不判角色 / 状态，也不再判这个位）', () => {
+    expect(ENTRY_CONTENT).not.toContain('capabilities?.can_add_entry')
   })
 
   it('Phase 105 §三：「上传文件」入口已随归档文件页签退役并入材料清单', () => {
@@ -135,7 +138,8 @@ describe('Phase 154：附件页签退役（源码审查防复活）', () => {
 
   it('附件页签组件已删除（不是「只读保留」）', () => {
     const tabUrl = new URL('./components/ArchiveAttachmentsTab.vue', import.meta.url)
-    expect(existsSync(tabUrl.pathname.replace(/^\/+/, ''))).toBe(false)
+    // 2026-11-17：中文/空格路径下 `URL.pathname` 是百分号编码的，必须先解码
+    expect(existsSync(decodeURIComponent(tabUrl.pathname).replace(/^\/+/, ''))).toBe(false)
   })
 
   it('两个面板都**不再**出现任何附件接口调用', () => {

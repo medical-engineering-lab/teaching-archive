@@ -73,6 +73,39 @@ class FormDetailRead(FormRead):
     fields: list[FormFieldRead] = Field(default_factory=list)
 
 
+# --------------------------------------------------------------------------- #
+# 2026-11-18「表格配置」：表目录行本身可增删改（原表格库是只读目录）
+# --------------------------------------------------------------------------- #
+
+
+class FormCreate(BaseModel):
+    """新增表格定义。
+
+    `display_no` 是**用户在界面上看到的表号**（`S9-1` / `T99`），不是内部主键：
+    带「-」的形态会被拆成 `theme_code` + `theme_seq`（主题内序号），
+    纯字母数字形态（`T99`）直接落成 `form_no` 且不归属主题。
+    内部 `form_no` 由服务端生成或沿用，**不随表号编辑而变**（历史档案引用的是它）。
+    """
+
+    display_no: str = Field(min_length=1, max_length=20, description="表号，如 S9-1 或 T99")
+    name: str = Field(min_length=1, max_length=100, description="表名")
+    form_type: FormType = FormType.REPEATING
+    form_frequency: str = Field(default="annual", max_length=20)
+
+
+class FormUpdate(BaseModel):
+    """编辑表格定义；只传要改的字段（`None` = 不改）。
+
+    表号 / 表名 / 类型三项都可改；`status` 用于「启用 / 停用」的来回切换。
+    """
+
+    display_no: str | None = Field(default=None, min_length=1, max_length=20)
+    name: str | None = Field(default=None, min_length=1, max_length=100)
+    form_type: FormType | None = None
+    form_frequency: str | None = Field(default=None, max_length=20)
+    status: int | None = Field(default=None, ge=0, le=1)
+
+
 class FormInstanceRead(BaseModel):
     """填报实例视图（含内容与字段定义，供渲染与审核查看）。"""
 

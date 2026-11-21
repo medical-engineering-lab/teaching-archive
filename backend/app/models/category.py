@@ -45,6 +45,17 @@ class ArchiveCategory(Base, TimestampMixin, SoftDeleteMixin, StatusMixin, SortOr
         String(20), default="annual", server_default=text("'annual'"), nullable=False
     )
     allowed_extensions: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    # 2026-11-19：栏目级「填报类型」——决定这一类档案怎么维护，属于栏目的固有属性。
+    #  UPLOAD = 只有文件上传（维护老师上传 word）；
+    #  FORM   = 在线表格，多人填写、最后一人审核，另配佐证材料（word 上传）；
+    #  AUTO   = 由其他表格自动汇总（如 T19 教师授课情况汇总），不需要单独填报。
+    entry_mode: Mapped[str] = mapped_column(
+        String(20), default="FORM", server_default=text("'FORM'"), nullable=False
+    )
+    # 是否另需佐证材料：只作标记（界面提示 + 后续材料清单校验），不阻塞上传。
+    needs_evidence: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=text("false"), nullable=False
+    )
 
     children: Mapped[list[ArchiveCategory]] = relationship(
         back_populates="parent", lazy="selectin"
@@ -58,6 +69,10 @@ class ArchiveCategory(Base, TimestampMixin, SoftDeleteMixin, StatusMixin, SortOr
         CheckConstraint(
             "form_frequency IN ('annual','semester','on_change','first','na')",
             name="ck_category_form_frequency",
+        ),
+        CheckConstraint(
+            "entry_mode IN ('UPLOAD','FORM','AUTO')",
+            name="ck_category_entry_mode",
         ),
         Index("uq_category_code", "code", unique=True, postgresql_where="deleted_at IS NULL"),
         Index("ix_category_parent_status", "parent_id", "status", "sort_order"),

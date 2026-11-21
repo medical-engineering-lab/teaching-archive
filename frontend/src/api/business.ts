@@ -1,6 +1,7 @@
 import http from './http'
 import type { ApiEnvelope, PageData } from './types'
 import type { ArchiveRow } from './archives'
+import { fileNameFromHeader } from '@/utils/download'
 
 /** 填报周期（方案 C 完整版）：semester 按学期拆两条，on_change/first 不自动生成。 */
 export type FormFrequency = 'annual' | 'semester' | 'on_change' | 'first' | 'na'
@@ -15,8 +16,20 @@ export interface CategoryNode {
   status: number
   description?: string | null
   form_frequency?: FormFrequency
+  /**
+   * 2026-11-19：栏目填报类型（栏目固有属性）。
+   * `UPLOAD` 只收 word；`FORM` 在线表格 + 佐证材料；`AUTO` 由其他表汇总。
+   */
+  entry_mode?: EntryMode
+  /** 是否另需佐证材料（word 上传）。 */
+  needs_evidence?: boolean
+  /** 2026-11-19：该条目有没有 word 空白表模板（决定界面给不给「下载模板」）。 */
+  has_template?: boolean
   children: CategoryNode[]
 }
+
+/** 填报类型（与后端 `archive_category.entry_mode` 同值域）。 */
+export type EntryMode = 'UPLOAD' | 'FORM' | 'AUTO'
 
 export interface CategoryRow {
   id: number
@@ -284,6 +297,26 @@ function unwrap<T>(payload: ApiEnvelope<T> | T): T {
 export async function fetchCategoryTree(): Promise<CategoryNode[]> {
   const response = await http.get<ApiEnvelope<CategoryNode[]>>('/archive-categories/tree')
   return unwrap(response.data)
+}
+
+/**
+ * 下载某个档案条目的**空白表** word 模板（2026-11-19）。
+ *
+ * 模板由后端从权威 85 表 docx 抽取，版式原样；「文件上传」类的老师拿它填好再上传。
+ * 走 blob + `saveBlob` 而不是 `<a href>`：接口要 Bearer 令牌，直链带不上。
+ */
+export async function downloadCategoryTemplate(
+  code: string,
+  fallbackName = '',
+): Promise<{ blob: Blob; fileName: string }> {
+  const response = await http.get(`/archive-categories/${encodeURIComponent(code)}/template`, {
+    responseType: 'blob',
+  })
+  const disposition = (response.headers as Record<string, string>)['content-disposition']
+  return {
+    blob: response.data as Blob,
+    fileName: fileNameFromHeader(disposition, fallbackName || `${code}.docx`),
+  }
 }
 
 export async function listTasks(params: {

@@ -24,6 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.category import ArchiveCategory
 from app.models.enums import FormFieldType, FormType
 from app.models.form import ArchiveForm, ArchiveFormField, ArchiveFormVersion
+from app.core.form_field_constraints import apply_to_specs, apply_to_table
 from app.services.form_field_layout import (
     DOC_HINT_FIELDS,
     V2_FIELD_SETS,
@@ -609,6 +610,15 @@ SEED_FORM_FIELDS.update(
     }
 )
 
+# --------------------------------------------------------------------------- #
+# Phase 230（2026-11-20 用户口径）：给语义确定的表头收紧取值
+# --------------------------------------------------------------------------- #
+# 用户原话：「系统中这些内容都需要做限定不然容易填错」——截图里 `出生年月` 一行
+# 填 `1990-1-1`、一行填 `1900000000`，`性别`/`职称`/`最后学历`/`起止时间` 全是自由文本。
+# 约束定义在 `app.core.form_field_constraints`，**播种与存量迁移共用同一份**，
+# 免得再出现"新库有下拉、老库还是输入框"。
+SEED_FORM_FIELDS.update(apply_to_table(SEED_FORM_FIELDS))
+
 
 def form_no_of(code: str) -> str:
     """栏目 code（T01 / T18-1）→ 归一化表号（1 / 18-1；主表号去前导零）。"""
@@ -669,7 +679,7 @@ async def _seed_v2_version(
     )
     session.add(version)
     await session.flush()
-    for order, spec in enumerate(V2_FIELD_SETS.get(form_no, []), start=1):
+    for order, spec in enumerate(apply_to_specs(V2_FIELD_SETS.get(form_no, [])), start=1):
         session.add(
             ArchiveFormField(
                 version_id=version.id,

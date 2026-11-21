@@ -118,8 +118,16 @@ beforeEach(() => {
 })
 
 describe('Phase 179：showSearch 控制关键字框与「查询」按钮', () => {
-  it('默认（showSearch 未传）= true：关键字框与查询按钮都在', async () => {
+  it('默认（showSearch 未传）= false（fail-closed）：关键字框与查询按钮都不在', async () => {
+    // 2026-11-18（用户裁决）：搜索仅超管可见 —— 缺省关，忘传也不漏搜索。
     const wrapper = await mountView()
+    expect(wrapper.find('input[placeholder="姓名/工号/用户名"]').exists()).toBe(false)
+    expect(wrapper.findAll('button').some((b) => b.text().includes('查询'))).toBe(false)
+    wrapper.unmount()
+  })
+
+  it('showSearch=true（超管）：关键字框与查询按钮都在', async () => {
+    const wrapper = await mountView({ showSearch: true })
     expect(wrapper.find('input[placeholder="姓名/工号/用户名"]').exists()).toBe(true)
     expect(wrapper.findAll('button').some((b) => b.text().includes('查询'))).toBe(true)
     wrapper.unmount()

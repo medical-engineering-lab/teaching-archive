@@ -10,6 +10,7 @@
  * │    最多 5 条                      │    最多 5 条             │
  * ├──────────────────────────────────┴─────────────────────────┤
  * │ ④ 最近动态（整行一张卡，Tab 切换，最多 5 条）                │
+ * │    ⚠️ 2026-11-18 起**教师端不渲染这一块**（用户裁决）        │
  * └────────────────────────────────────────────────────────────┘
  * ```
  *
@@ -528,25 +529,19 @@ const actionEmptyText = computed(() => {
 
 /* ------------------------------------------------------------ 最近动态 */
 
-const recentSubmissions = computed(() => {
-  if (isTeacher.value) {
-    return mineItems.value
-      .filter((item) => ['submitted', 'reviewing', 'rejected'].includes(item.status))
-      .slice(0, 5)
-      .map((item) => ({
-        key: `m${item.id}`,
-        title: item.form_name ?? item.entry_code ?? `维护项 ${item.id}`,
-        meta: item.form_no ?? '',
-        time: item.submitted_at ?? item.reviewed_at ?? null,
-      }))
-  }
-  return (data.value?.recent_submissions ?? []).slice(0, 5).map((item) => ({
+/**
+ * 2026-11-18：**教师端已不渲染「最近动态」**（用户裁决），原先按 `isTeacher` 改走
+ * `mineItems` 的那一支成了不可达代码，一并删除 —— 所有角色统一用工作台聚合里的
+ * `recent_submissions`（服务端已按数据范围过滤）。
+ */
+const recentSubmissions = computed(() =>
+  (data.value?.recent_submissions ?? []).slice(0, 5).map((item) => ({
     key: `t${item.item_id}`,
     title: item.title,
     meta: item.category_name ?? `归档 ${item.year}`,
     time: item.submitted_at,
-  }))
-})
+  })),
+)
 
 const recentArchives = computed(() =>
   (data.value?.recent_uploads ?? []).slice(0, 5).map((item) => ({
@@ -720,7 +715,15 @@ const unreadShown = computed(() => unreadAll.value.slice(0, 5))
     </div>
 
     <!-- ====================================================== ④ 最近动态 -->
-    <section class="pane pane-wide">
+    <!--
+      2026-11-18（用户裁决「普通教师端不显示最近动态」）：**教师角色整块隐藏**。
+      教师工作台上方已经有「待我处理 / 未读通知」，最近动态里翻出来的还是同一批维护项，
+      等于把待办又列一遍。主任 / 学院 / 超管仍保留（他们要盯本室与全院的流转）。
+
+      判据用 `isTeacher`（roles 含 TEACHER）而**不是** `isMine`：`maintenance:self:view`
+      学院管理员与教研室管理员也有（Phase 27 / Phase 53 授予），用 `isMine` 会把他们一起藏掉。
+    -->
+    <section v-if="!isTeacher" class="pane pane-wide">
       <RecentActivityCard
         :groups="ready ? activityGroups : []"
         :loading="!ready"

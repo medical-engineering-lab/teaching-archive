@@ -5,8 +5,12 @@
  * ```text
  * 项目进度   本院项目一览：负责人 / 成员·已备齐·已归档 / 状态 / 截止 / 撤销
  * 项目下发   学院 → 教研室（**弹窗**）：项目名 / 学年学期 / 下发教研室（可多选、可空）
- *            / 截止日期（可空，按学年周期） / 说明 / 是否由教研室主任任负责人
+ *            / 档案类别（可「全部」） / 截止日期（可空，按学年周期） / 说明
+ *            / 是否由教研室主任任负责人（**默认开启**）
  * ```
+ *
+ * 2026-11-19（用户裁决）：「表格」下拉**下线** —— 学院下发时不再挑表，表格一律由教研室在
+ * 「项目中心 → 项目配置」里选（模式因此固定为"两可" `FORM_AND_ATTACHMENT`）。
  *
  * Phase 79 界面整改（`docs/phase79-dialog-modal-and-college-project-ui.md` §3）：
  * - **去掉「项目下发 / 项目进度」子页签** —— 页面常规直接渲染**项目进度**列表；
@@ -31,8 +35,13 @@ import {
   listProjects,
   type ProjectRow,
 } from '@/api/maintenance'
-import { listForms, type FormDef } from '@/api/forms'
+import { fetchCategoryTree } from '@/api/business'
 import { listRooms, type OrgNode } from '@/api/organization'
+import {
+  previewAnnualTask,
+  publishAnnualTask,
+  type AnnualTaskPreview,
+} from '@/api/archives'
 import { themeNoOf } from '@/utils/naturalSort'
 import { termLabel } from '@/utils/maintenanceStatus'
 import { isProjectEditable, projectStatusMeta } from '@/utils/projectStatus'
@@ -66,56 +75,21 @@ const dispatchVisible = ref(false)
 const rooms = ref<OrgNode[]>([])
 const submitting = ref(false)
 
-/** 完成形式：在线填表（**必选一张表**）/ 仅附件（不选表）。 */
-const mode = ref<'form' | 'attach'>('form')
-const forms = ref<FormDef[]>([])
-const theme = ref('')
 /**
- * Phase 80（用户口径）：**一个项目档案只能配置一张表格** —— 表格由多选改**单选**。
- * 载荷仍发**长度 1 的数组**（`form_ids` 的前后端契约不变）。
+ * 2026-11-19（用户裁决）：**表格下拉下线**，学院下发只定「项目 + 下发对象 + 档案类别」。
+ *
+ * 连带把「完成形式」单选也一起废掉了：那两项本质上都是在回答"这张表填不填"，
+ * 既然表完全由教研室在「项目中心 → 项目配置」里选，模式就不该有第二个来源。
+ * 现在下发一律是 `FORM_AND_ATTACHMENT`（两可：教研室可自行选表，也可只传附件）。
+ *
+ * 为什么不用 `ATTACHMENT_ONLY`：学院下发「仅文件」时模式被锁死，
+ * 教研室配置阶段一选表就被 403「档案模式已由学院设置」挡住，项目永远只能传附件。
+ * `FORM_AND_ATTACHMENT` 是"两可"，既不堵死附件，也不堵死选表。
  */
-const selectedFormId = ref<number | null>(null)
-/** Phase 80：在线填表未选表 → 发布按钮置灰（前端拦截；后端另有 400 兜底）。 */
-const dispatchBlocked = computed(() => mode.value === 'form' && selectedFormId.value === null)
-const UNCLASSIFIED = '__unclassified__'
-
-/** 主题下拉（S1/S2 …，未归类最后）。 */
-const topicOptions = computed(() => {
-  const seen = new Map<string, string>()
-  for (const item of forms.value) {
-    const code = item.theme_code || UNCLASSIFIED
-    if (seen.has(code)) continue
-    const topic = (item.topics ?? [])[0]
-    seen.set(
-      code,
-      item.theme_code ? (topic?.name ? `${item.theme_code} ${topic.name}` : item.theme_code) : '未归类',
-    )
-  }
-  return [...seen.entries()]
-    .map(([code, label]) => ({ code, label }))
-    .sort((a, b) => {
-      if (a.code === UNCLASSIFIED) return 1
-      if (b.code === UNCLASSIFIED) return -1
-      return themeNoOf(a.code) - themeNoOf(b.code)
-    })
-})
-
-const themeForms = computed(() =>
-  forms.value.filter((item) => (item.theme_code || UNCLASSIFIED) === theme.value),
-)
-
-function onThemeChange(): void {
-  const valid = new Set(themeForms.value.map((f) => f.id))
-  // Phase 80：单值 —— 换主题后原来那张表可能不在新主题下，失效即清空。
-  if (selectedFormId.value !== null && !valid.has(selectedFormId.value)) {
-    selectedFormId.value = null
-  }
-}
-
-/** Phase 80：切到「仅附件」时清掉已选表格（仅附件不允许选表）。 */
-function onModeChange(): void {
-  if (mode.value === 'attach') selectedFormId.value = null
-}
+/** 档案类别（一级栏目 S1–S9）的 id；**0 = 全部**（不限类别）。 */
+const categoryId = ref(0)
+/** 9 个一级类别（含名称），供「档案类别」下拉用全称展示。 */
+const categoryNodes = ref<{ id: number; code: string; name: string; childIds: number[] }[]>([])
 
 /** 下发表单：只做「项目 + 下发对象」，表格与人留给教研室配置。 */
 const form = ref({
@@ -123,7 +97,11 @@ const form = ref({
   year: new Date().getFullYear(),
   term: 0,
   department_ids: [] as number[],
-  use_director: false,
+  /**
+   * 2026-11-19（用户裁决）：**默认开启** —— 主任当负责人是常态，让学院少点一下。
+   * 没选教研室时该开关无对象可指，提交时按不勾处理（见 `submitDispatch`）。
+   */
+  use_director: true,
   deadline: null as string | null,
   description: '',
 })
@@ -133,11 +111,26 @@ const projects = ref<ProjectRow[]>([])
 const loading = ref(false)
 const keyword = ref('')
 
-async function loadForms(): Promise<void> {
+/**
+ * 2026-11-19：「档案类别」下拉 = **9 个一级类别的全称**（S1 基本建设 … S9 教师奖惩）。
+ *
+ * 不再从表格的 `theme_code` 去重反推 —— 那样只能看到"配了在线表格的 5 个主题"，
+ * 让人误以为分类只有 5 类。这里直接读栏目树的一级节点，另在模板里补首项「全部」。
+ */
+async function loadCategories(): Promise<void> {
   try {
-    forms.value = (await listForms()).filter((f) => f.status === 1)
+    const tree = await fetchCategoryTree()
+    categoryNodes.value = tree
+      .filter((node) => node.level === 1)
+      .map((node) => ({
+        id: node.id,
+        code: node.code,
+        name: node.name,
+        childIds: (node.children ?? []).map((child) => child.id),
+      }))
+      .sort((a, b) => themeNoOf(a.code) - themeNoOf(b.code))
   } catch {
-    forms.value = []
+    categoryNodes.value = []
   }
 }
 
@@ -217,6 +210,8 @@ function cardMeta(row: ProjectRow): string[] {
 /** Phase 79：打开下发表单弹窗。 */
 function openDispatch(): void {
   dispatchVisible.value = true
+  // 类别候选按需拉一次（栏目树很少变；失败就退化成只有「全部」）。
+  if (!categoryNodes.value.length) void loadCategories()
 }
 
 async function onDeleteRecord(row: ProjectRow): Promise<void> {
@@ -245,29 +240,13 @@ async function submitDispatch(): Promise<void> {
     ElMessage.warning('请填写项目名称')
     return
   }
-  const isForm = mode.value === 'form'
-  // 2026-10-05（需求）：主题**两种模式都必选**（仅附件也要定主题，档案才有栏目）。
-  if (!theme.value) {
-    ElMessage.warning('请先选择主题')
-    return
-  }
-  if (isForm && form.value.department_ids.length === 0) {
-    ElMessage.warning('在线填表模式需要选择下发教研室')
-    return
-  }
-  // Phase 80：在线填表**必选一张表**（后端对 `FORM_ONLY` + 空 `form_ids` 另有 400 兜底）。
-  if (isForm && selectedFormId.value === null) {
-    ElMessage.warning('请选择一张表格')
-    return
-  }
-  // 2026-10-05（需求）：不强求负责人 —— 只勾表、不开主任也能下发，
-  // 负责人与协作人由教研室在「项目配置」里指定。
-  if (form.value.use_director && form.value.department_ids.length === 0) {
-    ElMessage.warning('勾选「教研室主任为负责人」前，请先选择下发教研室')
-    return
-  }
-  const firstForm = forms.value.find((f) => f.id === selectedFormId.value)
-  const themeForm = forms.value.find((f) => f.theme_code === theme.value)
+  // 类别可以留「全部」（不限），所以不强制必选。
+  //
+  // 2026-11-19：负责人开关改为**默认开启**，所以不能再沿用"勾了主任就必须先选教研室"
+  // 那种拦人式校验 —— 否则「不选教研室 = 只建项目不下发」这条既有路径会被默认值堵死。
+  // 改成**按语义收敛**：主任挂在教研室上，没选教研室时「主任当负责人」无对象可指，
+  // 直接按不勾提交（后端也只认 `use_director && department_ids` 的组合）。
+  const useDirector = form.value.use_director && form.value.department_ids.length > 0
   submitting.value = true
   try {
     await createProject({
@@ -278,11 +257,12 @@ async function submitDispatch(): Promise<void> {
       department_ids: form.value.department_ids,
       // 负责人/协作人由教研室在「项目配置」配；
       // 勾选「教研室主任为负责人」时由各室主任直接任负责人。
-      use_director: form.value.use_director,
-      archive_mode: isForm ? 'FORM_ONLY' : 'ATTACHMENT_ONLY',
-      // Phase 80：单选 → 仍发**长度 1 的数组**（后端契约不变）。
-      form_ids: isForm && selectedFormId.value !== null ? [selectedFormId.value] : [],
-      category_id: firstForm?.category_id ?? themeForm?.category_id ?? undefined,
+      use_director: useDirector,
+      // 2026-11-19：学院不再选表 —— 模式固定「两可」（教研室可自行选表，也可只传附件）。
+      // 注意不能省这个字段：后端缺省按 `FORM_ONLY` 处理，且 `FORM_ONLY` 必须带 form_ids。
+      archive_mode: 'FORM_AND_ATTACHMENT',
+      // 档案类别：0 = 全部（不传，后端按兜底栏目落档，且不锁类别）。
+      topic_id: categoryId.value || undefined,
       deadline: form.value.deadline || null,
       description: form.value.description.trim() || null,
     })
@@ -291,8 +271,7 @@ async function submitDispatch(): Promise<void> {
     form.value.title = ''
     form.value.description = ''
     form.value.deadline = null
-    theme.value = ''
-    selectedFormId.value = null
+    categoryId.value = 0
     dispatchVisible.value = false
     await loadProgress()
   } catch (err) {
@@ -318,6 +297,80 @@ async function onCancel(row: ProjectRow): Promise<void> {
 }
 
 /**
+ * Phase 226（2026-11-19 用户口径，第二轮）：**院系负责人**在这里发布「本学年档案任务」。
+ *
+ * 与「项目下发」的区别：
+ * - 项目下发 = 一个**具体项目**（一份档案 + 若干材料），下发后由教研室配置表格与人；
+ * - 学年任务 = 把**整年 81 个档案条目**一次性铺成本院各室的草稿档案，各室主任再逐项分给老师。
+ *
+ * 放在「项目管理」而不是档案中心，是用户明确的：**发布是院系负责人的动作**，
+ * 教研室主任只在档案中心接收与分配。
+ */
+const annualVisible = ref(false)
+const annualLoading = ref(false)
+const annualPublishing = ref(false)
+const annualYear = ref<number>(new Date().getFullYear())
+const annualDeptIds = ref<number[]>([])
+/** 院系本身那套（`department_id === college_id`）：与 2026 存量「院系也有 81 项」同形。 */
+const annualIncludeCollege = ref(true)
+const annualPreview = ref<AnnualTaskPreview | null>(null)
+
+/** 项目下发与学年任务都要求「学院范围」，判据同源。 */
+const canPublishAnnualTask = computed(
+  () =>
+    authStore.hasPermission('archive:create') &&
+    (authStore.dataScope === 'COLLEGE' || authStore.profile.isSuper),
+)
+
+function openAnnualTask(): void {
+  annualVisible.value = true
+  annualYear.value = form.value.year || new Date().getFullYear()
+  // 默认全选本院教研室 —— 学年任务是「全院一盘棋」，逐室勾选是例外
+  annualDeptIds.value = rooms.value.map((item) => item.id)
+  annualIncludeCollege.value = true
+  void refreshAnnualPreview()
+}
+
+async function refreshAnnualPreview(): Promise<void> {
+  annualLoading.value = true
+  try {
+    annualPreview.value = await previewAnnualTask(
+      annualYear.value,
+      annualDeptIds.value,
+      annualIncludeCollege.value,
+    )
+  } catch (err) {
+    annualPreview.value = null
+    notifyError(err instanceof Error ? err.message : '盘点失败')
+  } finally {
+    annualLoading.value = false
+  }
+}
+
+async function submitAnnualTask(): Promise<void> {
+  annualPublishing.value = true
+  try {
+    const result = await publishAnnualTask(
+      annualYear.value,
+      annualDeptIds.value,
+      annualIncludeCollege.value,
+    )
+    ElMessage.success(
+      result.created
+        ? `已发布 ${result.year} 学年档案任务：新建 ${result.created} 项，已有 ${result.skipped} 项`
+        : `${result.year} 学年任务已齐全（${result.skipped} 项），无需新建`,
+    )
+    annualVisible.value = false
+    await loadProgress()
+    emitDotState()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '发布失败')
+  } finally {
+    annualPublishing.value = false
+  }
+}
+
+/**
  * 实时刷新入口（Phase 59）：项目中心收到实时事件时调它重拉「项目进度」。
  * 只重拉数据、不重建组件，因此不会关掉正在打开的弹窗。
  */
@@ -327,7 +380,6 @@ function reload(): void {
 
 onMounted(() => {
   void loadRooms()
-  void loadForms()
   void loadProgress()
 })
 /** 供项目中心（Phase 59 实时刷新）调用：只重拉数据、不重建组件。 */
@@ -344,6 +396,18 @@ defineExpose({ reload, emitDotState })
           <div class="list-tools">
             <el-button type="primary" :disabled="!canDispatch" @click="openDispatch">
               + 项目下发
+            </el-button>
+            <!--
+              Phase 226（2026-11-19 用户口径）：**院系负责人**每年在这里发布一学年档案任务
+              （把整年 81 个条目铺成各室草稿档案，主任随后在档案中心逐项分配）。
+            -->
+            <el-button
+              v-if="canPublishAnnualTask"
+              plain
+              type="primary"
+              @click="openAnnualTask"
+            >
+              发布学年档案任务
             </el-button>
             <el-input
               v-model="keyword"
@@ -418,7 +482,7 @@ defineExpose({ reload, emitDotState })
         :closable="false"
         show-icon
         class="mb8"
-        title="学院只负责下发：选教研室 → 发布 → 看进度。在线填表需选**一张**表格（负责人自动取各室主任）；逐表逐人、协作人由教研室在「项目中心 → 项目配置」完成。"
+        title="学院只负责下发：选教研室 → 发布 → 看进度。表格由教研室在「项目中心 → 项目配置」里选定；逐表逐人、协作人同样由教研室完成。"
       />
       <!-- Phase 69：字段级锁定的**事前提示**（学院填了什么，就锁什么） -->
       <el-alert
@@ -426,9 +490,10 @@ defineExpose({ reload, emitDotState })
         :closable="false"
         show-icon
         class="mb8"
-        title="已填写内容将对教研室锁定（主题、表格、模式、截止日期、负责人）；未填写的内容由教研室补充。"
+        title="已填写内容将对教研室锁定（档案类别、截止日期、负责人）；未填写的内容由教研室补充。"
       />
-      <el-form label-width="130px" class="dispatch-form">
+      <!-- 150px：让「教研室主任为负责人」8 个字一行放得下，不被折成两行 -->
+      <el-form label-width="150px" class="dispatch-form">
         <el-form-item label="项目名" required>
           <el-input
             v-model="form.title"
@@ -457,48 +522,32 @@ defineExpose({ reload, emitDotState })
             <el-option v-for="r in rooms" :key="r.id" :label="r.name" :value="r.id" />
           </el-select>
         </el-form-item>
-        <el-form-item label="完成形式">
-          <el-radio-group v-model="mode" @change="onModeChange">
-            <el-radio value="form">在线填表</el-radio>
-            <el-radio value="attach">仅文件</el-radio>
-          </el-radio-group>
-        </el-form-item>
-        <el-form-item label="主题">
-          <el-select
-            v-model="theme"
-            placeholder="先选主题（S1 / S2 …）"
-            class="wide"
-            @change="onThemeChange"
-          >
-            <el-option v-for="t in topicOptions" :key="t.code" :label="t.label" :value="t.code" />
+        <!--
+          2026-11-19（用户裁决）：这一块原来还有「完成形式」单选（在线填表 / 仅文件）
+          和「表格」下拉，两者都已下线 —— 表一律由教研室在「项目配置」选，
+          学院下发只需要定"给谁、什么类别、什么时候交"。
+        -->
+        <el-form-item label="档案类别">
+          <el-select v-model="categoryId" class="wide">
+            <el-option label="全部" :value="0" />
+            <el-option
+              v-for="c in categoryNodes"
+              :key="c.id"
+              :label="`${c.code} ${c.name}`"
+              :value="c.id"
+            />
           </el-select>
+          <div v-if="!categoryNodes.length" class="hint">栏目树加载失败，暂时只能选「全部」。</div>
+          <div v-else class="hint">
+            选了具体类别 = 学院锁定该类别，教研室只能在其中选表；「全部」= 不限，教研室自由选表。
+          </div>
         </el-form-item>
-        <template v-if="mode === 'form'">
-          <!-- Phase 80：一个项目只能配一张表 → 勾选（多选）改**单选下拉**（可搜索） -->
-          <el-form-item label="表格（必选一张）">
-            <el-select
-              v-model="selectedFormId"
-              filterable
-              :disabled="!theme || !themeForms.length"
-              placeholder="先选主题，再选该主题下的一张表格"
-              class="wide"
-            >
-              <el-option
-                v-for="f in themeForms"
-                :key="f.id"
-                :label="`${f.display_no ?? f.form_no} ${f.name}`"
-                :value="f.id"
-              />
-            </el-select>
-            <div v-if="!theme" class="hint">请先选择主题，再选该主题下的一张表格。</div>
-            <div v-else-if="!themeForms.length" class="hint">该主题下没有可用表格。</div>
-          </el-form-item>
-        </template>
         <el-form-item label="教研室主任为负责人">
           <el-switch v-model="form.use_director" />
           <span class="hint">
-            开启 = 由所选教研室的主任（即**教研室管理员**）任项目负责人（不强求）；
+            默认开启：由所选教研室的主任（即教研室管理员）任项目负责人；
             关闭 = 项目先落「待配置」，负责人与协作人由教研室在「项目配置」里指定。
+            未选择教研室时该开关不生效。
           </span>
         </el-form-item>
         <el-form-item label="截止日期">
@@ -521,13 +570,103 @@ defineExpose({ reload, emitDotState })
             <el-button
               type="primary"
               :loading="submitting"
-              :disabled="!canDispatch || dispatchBlocked"
+              :disabled="!canDispatch"
               @click="submitDispatch"
             >
               发布项目
             </el-button>
           </div>
         </div>
+      </template>
+    </AppFormDialog>
+
+    <!--
+      Phase 226：发布学年档案任务。
+      先说清「每个室共 N 项 / 已有 M / 将新建 N-M」再让点确认 —— 幂等由后端保证，
+      但院系负责人需要看到这一次点下去到底会动多少数据。
+    -->
+    <AppFormDialog v-model="annualVisible" title="发布学年档案任务" width="720px">
+      <el-form label-width="96px">
+        <el-form-item label="学年">
+          <el-input-number
+            v-model="annualYear"
+            :min="2000"
+            :max="2100"
+            controls-position="right"
+            @change="refreshAnnualPreview()"
+          />
+          <span class="annual-tip">按学年起始年（2026 = 2026-2027 学年）</span>
+        </el-form-item>
+        <el-form-item label="下发教研室">
+          <el-select
+            v-model="annualDeptIds"
+            multiple
+            collapse-tags
+            collapse-tags-tooltip
+            placeholder="默认本院全部教研室"
+            style="width: 100%"
+            @change="refreshAnnualPreview()"
+          >
+            <el-option
+              v-for="item in rooms"
+              :key="`annual-${item.id}`"
+              :label="item.name"
+              :value="item.id"
+            />
+          </el-select>
+        </el-form-item>
+        <el-form-item label="院系本身">
+          <el-switch v-model="annualIncludeCollege" @change="refreshAnnualPreview()" />
+          <span class="annual-tip">额外为院系节点铺一套（负责人 = 发布人）</span>
+        </el-form-item>
+      </el-form>
+
+      <el-alert
+        v-if="annualPreview"
+        type="info"
+        :closable="false"
+        show-icon
+        :title="`${annualPreview.year} 学年：共 ${annualPreview.total} 项 · 已有 ${annualPreview.existing} · 本次新建 ${annualPreview.missing}`"
+      >
+        <p class="annual-tip">
+          新建的是**草稿**档案，教研室那套的负责人默认是该室主任，随后由主任在档案中心逐项分给老师；
+          已有档案一律跳过，不覆盖已分配的负责人与已填内容。
+        </p>
+      </el-alert>
+      <el-skeleton v-else :rows="3" animated />
+
+      <el-table
+        v-if="annualPreview"
+        :data="annualPreview.targets"
+        size="small"
+        class="annual-table"
+        max-height="240"
+      >
+        <el-table-column prop="department_name" label="下发对象" min-width="160">
+          <template #default="{ row }">
+            {{ row.department_name }}
+            <el-tag v-if="row.is_college" size="small" type="info">院系</el-tag>
+          </template>
+        </el-table-column>
+        <el-table-column prop="total" label="条目录数" width="90" align="right" />
+        <el-table-column prop="existing" label="已有" width="80" align="right" />
+        <el-table-column prop="missing" label="将新建" width="90" align="right">
+          <template #default="{ row }">
+            <b>{{ row.missing }}</b>
+          </template>
+        </el-table-column>
+      </el-table>
+
+      <template #footer>
+        <el-button @click="annualVisible = false">取消</el-button>
+        <el-button
+          type="primary"
+          :loading="annualPublishing || annualLoading"
+          :disabled="!annualPreview || annualPreview.missing === 0"
+          @click="submitAnnualTask()"
+        >
+          {{ annualPreview && annualPreview.missing === 0 ? '已齐全，无需发布' : '发布任务' }}
+        </el-button>
       </template>
     </AppFormDialog>
   </div>
@@ -585,5 +724,16 @@ defineExpose({ reload, emitDotState })
 .hint {
   color: var(--el-text-color-secondary);
   font-size: 12px;
+}
+
+/* Phase 226：学年任务弹窗 */
+.annual-tip {
+  margin-left: 8px;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+
+.annual-table {
+  margin-top: 10px;
 }
 </style>

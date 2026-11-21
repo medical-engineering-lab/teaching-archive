@@ -32,8 +32,14 @@ const props = withDefaults(
     collegeId?: number | null
     /** Phase 33（追加整改）：教研管理员只做**只读层级浏览**（学院 → 教研室 → 人员），不出现组织架构编辑板块。 */
     readOnlyOrg?: boolean
+    /**
+     * 2026-11-18（用户裁决）：搜索功能仅超管可见 —— 关键字框（「搜索名称或编码」）随本属性收放。
+     * 缺省 false（忘传也不漏搜索）；判据由 OrgPermissionView 的 `isSuperAdmin` 统一下发。
+     * 状态筛选（「全部状态」）不是搜索，不受影响。
+     */
+    showSearch?: boolean
   }>(),
-  { initialTab: 'college', collegeId: null, readOnlyOrg: false },
+  { initialTab: 'college', collegeId: null, readOnlyOrg: false, showSearch: false },
 )
 const emit = defineEmits<{
   navigate: [{ type: string; id: number; name: string; parent_id: number | null }]
@@ -415,6 +421,7 @@ defineExpose({ reload: load })
 
     <div class="org-filterbar">
       <el-input
+        v-if="showSearch"
         v-model="keyword"
         clearable
         placeholder="搜索名称或编码"
@@ -523,7 +530,7 @@ defineExpose({ reload: load })
           </el-select>
         </el-form-item>
         <el-form-item label="名称" required>
-          <el-input v-model="form.name" maxlength="100" placeholder="例如：软件教研室" />
+          <el-input v-model="form.name" maxlength="100" placeholder="例如：计算机应用教研室" />
         </el-form-item>
         <el-form-item label="编码" required>
           <el-input

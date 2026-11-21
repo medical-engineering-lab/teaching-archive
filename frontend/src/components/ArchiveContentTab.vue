@@ -34,7 +34,10 @@ const props = withDefaults(
     refreshToken?: number
     /**
      * Phase 88 §2.4：该档案是否配置在线表格（`ArchiveDetail.has_form`）——
-     * 透传给 `ArchiveEntryContent`，决定主按钮是「上传文件」还是「+ 新增材料」。
+     * 透传给 `ArchiveEntryContent`。
+     *
+     * ⚠️ **Phase 240 起内层已不消费它**（`+ 新增材料 ▾` 入口下线后不再按它分流文案），
+     * 保留透传只为不改调用方形状。下面的默认值陷阱说明仍然成立 —— 别顺手删成 `false`。
      *
      * ⚠️ 显式默认 `undefined`：Vue 的 `Boolean` prop「缺省即 `false`」会把**未传**
      * 当成 `false`（仅附件档案），再透传给内层就会误显示「上传文件」。
@@ -73,6 +76,17 @@ const props = withDefaults(
      * 透传给材料清单，只对命中的材料行打「未填写」标记（非空时才生效）。
      */
     missingEntryIds?: number[]
+    /**
+     * Phase 222：栏目编码 + 有没有 word 空白表模板（`ArchiveDetail.category_code` /
+     * `has_template`）—— 透传给材料清单，用它渲染「下载空白表模板」入口。
+     */
+    categoryCode?: string | null
+    hasTemplate?: boolean
+    /**
+     * Phase 234：**只读查看**（档案中心的分配视图 + 不是本人负责的档案）。
+     * 透传给材料清单：保留预览 / 下载 / 下载空白表模板，关掉新增 / 修改 / 删除 / 改名。
+     */
+    readonly?: boolean
   }>(),
   {
     hasForm: undefined,
@@ -84,6 +98,9 @@ const props = withDefaults(
     responsibleName: null,
     management: false,
     missingEntryIds: () => [],
+    categoryCode: null,
+    hasTemplate: false,
+    readonly: false,
   },
 )
 
@@ -132,6 +149,9 @@ const tipTitle = computed(() => {
       :responsible-name="responsibleName"
       :management="management"
       :missing-entry-ids="missingEntryIds"
+      :category-code="categoryCode"
+      :has-template="hasTemplate"
+      :readonly="readonly"
       @entry-change="emit('entry-change', $event)"
       @edit-content="emit('edit-content', $event)"
       @view-content="emit('view-content', $event)"

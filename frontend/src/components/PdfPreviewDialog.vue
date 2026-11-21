@@ -82,7 +82,7 @@ function close(): void {
     <div
       class="pdf-preview-body"
       v-loading="loading"
-      element-loading-text="正在生成预览…（首次约 5 秒）"
+      element-loading-text="正在生成预览…（首次需转换，约 5–60 秒）"
     >
       <PdfViewer v-if="src" :src="src" height="70vh" :label="label" />
       <el-result v-else-if="errorText" icon="warning" title="无法在线预览" :sub-title="errorText">
@@ -92,7 +92,7 @@ function close(): void {
           </el-button>
         </template>
       </el-result>
-      <div v-else class="pdf-preview-placeholder">正在生成预览…（首次约 5 秒）</div>
+      <div v-else class="pdf-preview-placeholder">正在生成预览…（首次需转换，约 5–60 秒）</div>
     </div>
     <template #footer>
       <el-button v-if="downloadLabel" :loading="downloading" @click="emit('download')">

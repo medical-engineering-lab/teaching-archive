@@ -1,4 +1,4 @@
-﻿"""用电子工程学院（通信教研室 · 赵晓东）上传两条档案，并给院系管理员配好扩充，验证可见性。"""
+﻿"""用电子工程学院（生物信息教研室 · 赵晓东）上传两条档案，并给院系管理员配好扩充，验证可见性。"""
 from __future__ import annotations
 import json, sys
 from pathlib import Path
@@ -39,11 +39,11 @@ items = body.get("data", {}).get("items", []) if ok(body) else []
 zhao_id = next((u["id"] for u in items if u.get("username") == "zhaoxd"), None)
 check("赵晓东账号", bool(zhao_id), f"id={zhao_id}")
 
-run(c, "printf '电子工程学院测试档案（通信教研室）' > /tmp/dz.txt", timeout=30)
+run(c, "printf '电子工程学院测试档案（生物信息教研室）' > /tmp/dz.txt", timeout=30)
 made = []
 for name, no, submit in [
-    ("【电子工程学院】通信教研室-待提交档案", "DZ-TX-DRAFT-0001", False),
-    ("【电子工程学院】通信教研室-待审核档案", "DZ-TX-REVIEW-0001", True),
+    ("【电子工程学院】生物信息教研室-待提交档案", "DZ-TX-DRAFT-0001", False),
+    ("【电子工程学院】生物信息教研室-待审核档案", "DZ-TX-REVIEW-0001", True),
 ]:
     mp = (f"-F 'name={name}' -F 'archive_no={no}' -F 'category_id={CAT}' "
           f"-F 'college_id={COLLEGE_DZ}' -F 'department_id={ROOM_TX}' -F 'year=2026' "

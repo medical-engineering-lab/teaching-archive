@@ -10,8 +10,10 @@
  * ```text
  * 教学活动（一个逻辑档案）
  *   └─ 材料列表    材料名(可点击改名) · 协作人状态 · 编号 · 提交人 · 提交时间
- *                 内容版本 · 截止 · 操作   [+ 新增材料]
- *                 操作列 = 修改 · 预览 · 下载 · 删除（四个）
+ *                 内容版本 · 截止 · 操作   头部右上：[下载空白表模板]
+ *                 操作列 = 修改 · 预览 · 上传文件 · 下载 · 删除
+ *                 ⚠️ Phase 240：「+ 新增材料 ▾」入口**已下线** —— 材料由系统按任务铺，
+ *                 文件上传只走行内「上传文件」（仅空文件材料可见）。
  *                 ⚠️ Phase 197：「文件版本」列与弹窗**已下线** —— 文件版本对比 /
  *                 逐版本下载 / 删除 / 转换重试统一在「历史记录」页签按材料组承载。
  * ```
@@ -102,9 +104,8 @@
  */
 import { computed, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { ArrowDown, Edit } from '@element-plus/icons-vue'
+import { Edit } from '@element-plus/icons-vue'
 import {
-  addArchiveEntry,
   deleteArchiveEntry,
   downloadArchiveVersion,
   downloadMaterialFile,
@@ -114,19 +115,19 @@ import {
   previewMaterialPdf,
   replaceMaterialFile,
   updateArchiveEntryInfo,
-  uploadArchiveEntry,
   type ArchiveEntry,
   type ArchiveEntryDetail,
 } from '@/api/archiveEntries'
 import { createVersionPreviewTicket } from '@/api/files'
+import { downloadCategoryTemplate } from '@/api/business'
+import { saveBlob } from '@/utils/download'
 import { downloadFormPdfRendered, fetchFormPdfBlob } from '@/api/forms'
 import { ensureArchiveForItem, listProjectMembers, type ProjectMember } from '@/api/maintenance'
 import { readonlyHint } from '@/utils/formReadonlyReason'
 import { attachmentUploadError } from '@/utils/attachment'
-import { acceptForPolicy, getUploadPolicy } from '@/utils/uploadPolicy'
+import { getUploadPolicy } from '@/utils/uploadPolicy'
 import { isAmendDraft } from '@/utils/archiveStatus'
 import type { ArchiveEntrySummary } from '@/utils/archiveActions'
-import { useAuthStore } from '@/stores/auth'
 import { usePdfPreview } from '@/composables/usePdfPreview'
 import { notifyError, notifyWarning } from '@/utils/notify'
 import AppFormDialog from '@/components/AppFormDialog.vue'
@@ -143,9 +144,9 @@ const props = withDefaults(
     /**
      * Phase 88 §2.4：该档案**是否配置了在线表格**（后端 `ArchiveDetail.has_form`）。
      *
-     * `false`（仅附件档案）→ 右上主按钮文案变「**上传文件**」，点击走**上传**流程
-     * （服务端「上传即建材料」，`POST /archives/{id}/entries/upload`）；
-     * `true` / `undefined`（详情未就绪、调用方未传）→ 沿用「+ 新增材料」弹窗。
+     * ⚠️ **Phase 240 起本组件不再消费它**：`+ 新增材料 ▾` 入口（唯一按它分流文案 /
+     * 分支的地方）已下线，上传只剩行内「上传文件」。声明保留，避免父组件传值时
+     * 退化成透传的 DOM 属性。
      */
     hasForm?: boolean
     /**
@@ -172,7 +173,11 @@ const props = withDefaults(
      */
     /** Phase 105 §三：归档后「申请修改」入口显隐（原在归档文件页签）。 */
     canRequestAmend?: boolean
-    /** Phase 105 §三：档案负责人（代传时材料归属他；`responsible_name` 用于提示文案）。 */
+    /**
+     * Phase 105 §三：档案负责人（曾用于管理员代传时把材料归给他）。
+     * **Phase 240 起本组件不再消费**：代传入口（`+ 新增材料 → 上传文件建材料`）已下线，
+     * 声明保留以免父组件传值退化成 DOM 属性。
+     */
     responsibleUserId?: number | null
     responsibleName?: string | null
     /**
@@ -186,6 +191,23 @@ const props = withDefaults(
      * 非空时，材料行的「未填写」标记**只**打给命中的那几条（否则回落本地规则）。
      */
     missingEntryIds?: number[]
+    /**
+     * Phase 222：档案所属栏目的编码（`ArchiveDetail.category_code`，如 `T02`）+
+     * 该条目有没有 word 空白表模板（`ArchiveDetail.has_template`）。
+     *
+     * 两个都齐才渲染「下载空白表模板」：文件上传类档案没有在线表格，老师**必须**先拿到
+     * 模板才能填；表格类也能下载留档对照。模板文件由后端从权威 85 表 docx 抽取。
+     */
+    categoryCode?: string | null
+    hasTemplate?: boolean
+    /**
+     * Phase 234：**只读查看**（档案中心的分配视图 + 不是本人负责的档案）。
+     *
+     * 与后端的 `can_*` 能力位**叠加**使用（不是替代）：本标记为真时，即使后端给了
+     * `row.can_edit / can_rename / delete_mode` 也不渲染写操作 ——
+     * 保留「预览 / 下载 / 下载空白表模板」三条纯看路径。
+     */
+    readonly?: boolean
   }>(),
   // ⚠️ **必须显式给 `undefined` 默认值**：Vue 对 `Boolean` 类型 prop 的「缺省即 `false`」
   // 规则会把**未传**当成 `false`（= 仅附件档案）→ 未传该能力的调用方会莫名看到「上传文件」。
@@ -200,6 +222,9 @@ const props = withDefaults(
     responsibleName: null,
     management: false,
     missingEntryIds: () => [],
+    categoryCode: null,
+    hasTemplate: false,
+    readonly: false,
   },
 )
 
@@ -217,9 +242,9 @@ const emit = defineEmits<{
    */
   'view-content': [formInstanceId: number]
   /**
-   * Phase 92 §7：新增材料 / 上传文件**成功后**上抛（沿用附件 / 历史页签的刷新信号），
+   * Phase 92 §7：材料写入**成功**后上抛（上传正文文件 / 改名 / 删除都发），
    * 经 `ArchiveContentTab` 透传到详情抽屉 `onChildChanged` —— 抽屉刷新详情
-   * （新增材料可能让 `has_form` 翻转，主按钮文案要跟着变）。
+   * 与档案能力位（Phase 240 起不再有「新增材料」，但 `changed` 通道继续用）。
    */
   changed: []
   /** Phase 105 §三：头部「申请修改」→ 抽屉开修改申请弹窗（弹窗归抽屉所有，不复制）。 */
@@ -239,10 +264,29 @@ const detail = ref<ArchiveEntryDetail | null>(null)
 const projectMembers = ref<ProjectMember[]>([])
 const isProjectArchive = computed(() => props.archiveType === 'PROJECT')
 
-const addVisible = ref(false)
-const addForm = ref({ title: '' })
-/** Phase 88：仅附件档案「上传文件」的上传中状态。 */
-const uploadingMaterial = ref(false)
+/** Phase 222：「下载空白表模板」的下载中状态（blob 走接口，慢一点给个 loading）。 */
+const downloadingTemplate = ref(false)
+
+/**
+ * Phase 222：下载本条目所属栏目的 **word 空白表模板**。
+ *
+ * 为什么在材料清单里给这个入口：文件上传类档案（`has_form=false`）没有在线表格，
+ * 「模板 → 老师填写 → 上传」是它**唯一**的填报路径；把入口只放在管理端的表格配置页
+ * 等于老师拿不到模板。走 blob 是因为接口要 Bearer 令牌，`<a href>` 直链带不上。
+ */
+async function onDownloadTemplate(): Promise<void> {
+  const code = props.categoryCode
+  if (!code) return
+  downloadingTemplate.value = true
+  try {
+    const { blob, fileName } = await downloadCategoryTemplate(code, `${code}.docx`)
+    saveBlob(blob, fileName)
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '模板下载失败')
+  } finally {
+    downloadingTemplate.value = false
+  }
+}
 
 /** 修改信息弹窗（Phase 73 §3.2）：只改材料名，不生成 revision。 */
 const renameVisible = ref(false)
@@ -256,37 +300,18 @@ const renaming = ref(false)
  * 仍需用到的两个 —— `can_edit` / `readonly_reason`（渲染表格下方那行只读提示）。
  */
 const canEdit = computed(() => Boolean(detail.value?.can_edit))
-/** 档案级能力（来自 `ensure`）：Phase 74 §3.2 起**负责人本人**也能新增材料。 */
-const canAddEntry = ref(false)
 /**
- * Phase 130 §B1（甲）：隐藏的文件输入（`el-upload`）—— 由 `+ 新增材料 ▾` 下拉的
- * 「上传文件建材料」项**程序化触发**；上传逻辑仍复用既有的 `onUploadMaterial`，不新写上传链。
- */
-const materialUploadRef = ref<{ $el?: HTMLElement } | null>(null)
-/** Phase 88 §2.4：仅附件档案（`has_form === false`）—— 「上传文件」是它的唯一建材料入口。 */
-const attachmentOnly = computed(() => props.hasForm === false)
-
-/**
- * Phase 105 §三：**代负责人上传**（原「归档文件」页签能力，随页签退役搬来）。
+ * Phase 234：只读态（档案中心的分配视图 + 不是本人负责的档案）。
  *
- * 管理员（`maintenance:configure|override`）在**别人的**档案上点「上传文件」时，
- * 材料归该档案负责人、操作痕迹留自己；后端只接受管理员代传，非管理员传他人 403。
+ * 只在**能写**的地方叠加这一个条件，不去改后端能力位本身 ——
+ * 「预览 / 下载 / 下载空白表模板」一律保持原样，写操作（修改 / 上传 / 删除 / 改名）
+ * 全部由它关掉。
+ *
+ * Phase 240：`+ 新增材料 ▾` 入口下线后，档案级能力位 `can_add_entry` 与
+ * `hasForm` / `responsibleUserId` / `responsibleName` 在本组件**已无消费点**；
+ * props 声明保留 —— 父组件仍在传，删掉声明会让它们退化成透传的 DOM 属性。
  */
-const authStore = useAuthStore()
-const canDelegateUpload = computed(
-  () =>
-    authStore.hasPermission('maintenance:configure') ||
-    authStore.hasPermission('maintenance:override'),
-)
-const uploadOwnerUserId = computed(() => {
-  const ownerId = props.responsibleUserId ?? null
-  if (!canDelegateUpload.value || ownerId === null) return null
-  if (ownerId === authStore.profile.id) return null
-  return ownerId
-})
-const uploadOwnerName = computed(() =>
-  uploadOwnerUserId.value === null ? null : (props.responsibleName ?? null),
-)
+const isReadonly = computed(() => props.readonly === true)
 /**
  * Phase 100 §6：材料列表**按提交人分组** —— 负责人第一组、协作人按姓名排序、
  * 同提交人材料连续、组内按材料 id 升序。
@@ -314,13 +339,13 @@ const displayEntries = computed<ArchiveEntry[]>(() => {
 })
 
 /**
- * 空表提示语（Phase 88 §2.4 的口径 → **Phase 130 §B1** 起两种档案形态**统一** ——
- * 入口已合并为 `+ 新增材料 ▾` 下拉，不再分「上传文件 / + 新增材料」两个按钮）。
+ * 空表提示语。
+ *
+ * Phase 88 §2.4 → Phase 130 §B1 曾统一成「点『+ 新增材料』开始」；**Phase 240** 该入口
+ * 下线（材料由系统按任务 / 栏目自动铺，上传走行内「上传文件」），空态不再引导建材料 ——
+ * 出现零材料通常意味着档案没铺到栏目，指向「回任务里检查」更有用。
  */
-const emptyDescription = computed(() => {
-  if (!canAddEntry.value) return '尚无材料（由系统按任务自动生成）'
-  return '尚无材料，点「+ 新增材料」开始'
-})
+const emptyDescription = '尚无材料（由系统按任务自动生成）'
 
 /* ---------------------------------------------------------------------------
  * Phase 105 §三：归档文件页签退役 —— 文件 / PDF 版本按材料在**同一行**展示
@@ -363,12 +388,10 @@ function showMemberTag(row: ArchiveEntry): boolean {
  * `archive_form_attachment` 表**保留** —— 它是文件材料的单文件存储 + 历史快照来源。
  * ------------------------------------------------------------------------- */
 
-/* ------------------- 材料链上传策略（「上传文件建材料」仍需要） ------------------- */
+/* ------------------- 材料链上传策略（行内「上传文件」仍需要） ------------------- */
 
-/** 材料链上传策略（后端下发）；取不到 = null → accept 不设、预检不判扩展名（从宽）。 */
+/** 材料链上传策略（后端下发）；取不到 = null → 预检不判扩展名（从宽）。 */
 const materialPolicy = ref<Awaited<ReturnType<typeof getUploadPolicy>>>(null)
-/** `accept` 软提示：有下发清单才设；否则 undefined（不过滤）。 */
-const materialAcceptHint = computed(() => acceptForPolicy(materialPolicy.value))
 
 /** 预取材料链上传策略（挂载即取一次；失败从宽）。 */
 function prefetchMaterialPolicy(): void {
@@ -441,10 +464,9 @@ async function loadEntries(): Promise<void> {
   if (!archiveId) return
   loading.value = true
   try {
-    // Phase 65：本区自己负责**幂等补建**（打开详情即出现材料），同时取回档案级能力；
+    // Phase 65：本区自己负责**幂等补建**（打开详情即出现材料）；
     // `ensure` 失败（例如没有编辑权）时**静默**退化为只读列表 —— 绝不让详情页打不开。
     const ensured = await ensureArchiveEntries(archiveId).catch(() => null)
-    canAddEntry.value = Boolean(ensured?.capabilities?.can_add_entry)
     entries.value = ensured ? ensured.entries : await listArchiveEntries(archiveId)
     // Phase 105：协作人对别人的材料只有元数据（`can_preview=false`）——
     // 自动选中 / 行点击绝不能请求它的详情，否则会稳定触发 403。
@@ -685,41 +707,6 @@ async function refreshCurrent(): Promise<void> {
   if (activeEntryId.value) await selectEntry(activeEntryId.value)
 }
 
-function openAdd(): void {
-  addForm.value = { title: '' }
-  addVisible.value = true
-}
-
-/**
- * Phase 130 §B1（甲）：`+ 新增材料 ▾` 下拉的**分发器**。
- *
- * - `form`  → 有表档案的「新建空白材料（绑表）」（`openAdd()`，走既有的新建弹窗）；
- * - `upload`→ 两种档案共有的「上传文件建材料」（复用 `onUploadMaterial()`，**程序化触发**
- *   隐藏的原生 file input —— 见 `clickMaterialUploadInput()`）。
- *
- * ⚠️ 无表档案只渲染 `upload` 项（模板 `v-if="!attachmentOnly"`），因此 `form` 分支
- * 只会在有表档案触发，与后端 `add_archive_entry` 对无表档案 400 的口径一致。
- */
-function onAddMaterialCommand(command: string): void {
-  if (command === 'form') {
-    openAdd()
-    return
-  }
-  if (command === 'upload') clickMaterialUploadInput()
-}
-
-/**
- * 程序化点开 `materialUploadRef`（`el-upload`）里的**原生文件输入** —— `el-upload`
- * 默认由包裹内容触发，这里包了个空的 `.upload-hidden-trigger`，点击它等同点 `input`。
- * 找不到 DOM 时静默返回（不抛异常，避免下拉在极端情况下炸掉整页）。
- */
-function clickMaterialUploadInput(): void {
-  const input = materialUploadRef.value?.$el?.querySelector<HTMLInputElement>(
-    'input[type="file"]',
-  )
-  input?.click()
-}
-
 /** Phase 154 §3：正在替换正文文件的行（防连点 + 按钮 loading）。 */
 const replacingEntryId = ref<number | null>(null)
 
@@ -778,65 +765,16 @@ async function onReplaceFile(row: ArchiveEntry, file: File): Promise<void> {
 }
 
 /**
- * Phase 88 §2.1/§2.4：**上传文件即建材料**（无表档案，原「归档文件」页签的能力）。
+ * Phase 240：**「+ 新增材料 ▾」入口整体下线**（用户裁决：与行内「上传文件」重复）。
  *
- * 服务端一次完成「建材料 + 挂附件」；**Phase 105 §五.4** 起：若同档案同归属人已有
- * **空材料**则**复用它**（消灭「空材料 + 新上传材料」双行），第二条起才新建。
- * 上传后刷新列表并选中该材料。
+ * 随之删除的一整条链：`openAdd()` / `submitAdd()`（新建空白材料·绑表）、
+ * `onUploadMaterial()`（上传文件建材料，`POST /archives/{id}/entries/upload`）、
+ * 隐藏 `el-upload` 与程序化触发、以及管理员代传的 `owner_user_id` 推导。
  *
- * **Phase 105 §三**：代负责人上传（管理员）随之从归档文件页签搬到这里 ——
- * 透传 `owner_user_id`（= 档案负责人），归属仍记负责人，操作痕迹留上传人。
+ * 保留的唯一上传路径 = **行内「上传文件」**（`triggerReplaceFile` → `onReplaceFile`，
+ * `POST /archive-entries/{id}/material-file`）：只对**空**文件材料出现，原地挂正文、
+ * 不新建材料，也不再有「重新上传」绕过审核的口子（Phase 161）。
  */
-async function onUploadMaterial(payload: { raw?: File }): Promise<void> {
-  const archiveId = props.archiveId
-  const file = payload?.raw
-  if (!archiveId || !file) return
-  // 前端预检：空文件与 20MB（稳定常量）恒判；扩展名只在下发清单拿到时判（单一真源）。
-  // `POST /archives/{id}/entries/upload` 同属材料附件链。
-  const precheck = attachmentUploadError(
-    file.name,
-    file.size,
-    materialPolicy.value?.allowed_extensions,
-  )
-  if (precheck) {
-    ElMessage.warning(precheck)
-    return
-  }
-  uploadingMaterial.value = true
-  try {
-    const created = await uploadArchiveEntry(archiveId, file, null, uploadOwnerUserId.value)
-    ElMessage.success(
-      uploadOwnerName.value ? `已上传，记为「${uploadOwnerName.value}」的材料` : '已上传，生成一条材料',
-    )
-    entries.value = await listArchiveEntries(archiveId)
-    await selectEntry(created.entry_id)
-    emit('changed')
-  } catch (err) {
-    notifyError(err instanceof Error ? err.message : '上传失败')
-  } finally {
-    uploadingMaterial.value = false
-  }
-}
-
-async function submitAdd(): Promise<void> {
-  const archiveId = props.archiveId
-  if (!archiveId) return
-  try {
-    const created = await addArchiveEntry(archiveId, {
-      title: addForm.value.title.trim() || null,
-    })
-    ElMessage.success('已新增材料')
-    addVisible.value = false
-    entries.value = await listArchiveEntries(archiveId)
-    await selectEntry(created.entry_id)
-    emit('changed')
-  } catch (err) {
-    notifyError(err instanceof Error ? err.message : '新增材料失败')
-  }
-}
-
-/* Phase 75 §2.2：`defineExpose({ openAdd })` 已撤销 —— 顶部主操作改为「提交」
-   （整档提交），不再复用本面板的新增弹窗；「+ 新增材料」仍是面板内直接调用。 */
 
 /* ----------- Phase 74：行内九操作（全部按**行内能力位**显隐） ----------- */
 
@@ -860,7 +798,8 @@ function openRename(row: ArchiveEntry): void {
  * Phase 81：无 `can_rename` 能力的行不响应（只展示名字）。
  */
 function onMaterialNameClick(row: ArchiveEntry): void {
-  if (!row.can_rename) return
+  // Phase 234：只读态点名字不再开改名弹窗（`can_rename` 图标也不会渲染）。
+  if (isReadonly.value || !row.can_rename) return
   openRename(row)
 }
 
@@ -1044,7 +983,9 @@ async function previewRowLegacy(row: ArchiveEntry): Promise<void> {
       ? row.can_edit
         ? '点「修改」填写并保存后即可预览'
         : '待材料归属人填写保存后即可预览'
-      : '点「+ 新增材料 → 上传文件建材料」上传后即可预览'
+      : row.can_edit
+        ? '点该行的「上传文件」上传后即可预览'
+        : '待材料归属人上传文件后即可预览'
     notifyWarning(`${reason}。${nextStep}。`)
     return
   }
@@ -1108,43 +1049,35 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
       class="amend-pending-alert"
       title="本档案有未提交的修改"
     />
+    <!-- Phase 234：只读态说明 —— 档案中心只负责「分配人员」，填报由负责人在项目中心 / 教师端做。
+         明写一句，避免用户把「按钮不见了」当成故障。 -->
+    <el-alert
+      v-if="isReadonly"
+      type="info"
+      :closable="false"
+      show-icon
+      class="readonly-alert"
+      title="只读查看：档案中心只负责分配人员，填报与修改请由负责人在项目中心完成"
+    />
     <!-- Phase 72：材料列表取代年度 radio（不再有学年分组 / 「共 N 个年度」提示） -->
     <div class="material-header">
       <span class="material-title">材料列表</span>
       <div class="material-actions">
-        <!-- Phase 130 §B1（甲）：**合并成一个入口** `+ 新增材料 ▾` —— 两种建材料方式都在，
-             消掉「两个并列按钮」的困惑，也不丢能力：
-               · 「新建空白材料（绑表）」→ 既有的 `openAdd()`（**仅**有表档案；无表档案后端 400）；
-               · 「上传文件建材料」→ 既有的 `onUploadMaterial()`（`POST /archives/{id}/entries/upload`）。
-             ⚠️ Phase 121 曾把「上传文件」限死成 `&& attachmentOnly`（只在仅附件档案出现），
-             于是**有表档案里没有「上传文件」**；Phase 130 §B1 恢复 —— 与后端唯一真源
-             `upload_archive_entry_with_file`（Phase 126 §1.2 起对**已归档**也放行）对齐。
-             隐藏的原生 file input 由下拉项「上传文件建材料」触发，上传链**仍是** `onUploadMaterial`。 -->
-        <el-upload
-          v-if="canAddEntry"
-          ref="materialUploadRef"
-          class="upload-entry-hidden"
-          :auto-upload="false"
-          :show-file-list="false"
-          :accept="materialAcceptHint"
-          :on-change="onUploadMaterial"
+        <!-- Phase 240：`+ 新增材料 ▾` 下拉（含隐藏的 `el-upload`）**整体下线** ——
+             用户裁决「功能重复」：材料由系统按任务 / 栏目自动铺，文件上传走行内
+             「上传文件」（只对空文件材料出现，原地挂正文、不新建材料）。
+             `material-actions` 容器保留：只放「下载空白表模板」一个按钮时就地右对齐。 -->
+        <!-- Phase 222：本条目所属栏目有 word 空白表模板 → 给下载入口。
+             文件上传类档案没有在线表格，老师拿模板填好再走行内「上传文件」。 -->
+        <el-button
+          v-if="hasTemplate && categoryCode"
+          size="small"
+          plain
+          :loading="downloadingTemplate"
+          @click="onDownloadTemplate"
         >
-          <span class="upload-hidden-trigger" />
-        </el-upload>
-        <el-dropdown v-if="canAddEntry" trigger="click" @command="onAddMaterialCommand">
-          <el-button size="small" type="primary" plain :loading="uploadingMaterial">
-            + 新增材料
-            <el-icon class="el-icon--right"><ArrowDown /></el-icon>
-          </el-button>
-          <template #dropdown>
-            <el-dropdown-menu>
-              <el-dropdown-item v-if="!attachmentOnly" command="form">
-                新建空白材料（绑表）
-              </el-dropdown-item>
-              <el-dropdown-item command="upload">上传文件建材料</el-dropdown-item>
-            </el-dropdown-menu>
-          </template>
-        </el-dropdown>
+          下载空白表模板
+        </el-button>
       </div>
     </div>
 
@@ -1164,11 +1097,11 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
           <span class="material-name-cell">
             <span
               class="material-name"
-              :class="{ 'is-editable': row.can_rename }"
+              :class="{ 'is-editable': row.can_rename && !isReadonly }"
               @click.stop="onMaterialNameClick(row)"
             >
               {{ materialName(row) }}
-              <el-icon v-if="row.can_rename" class="material-name-icon"><Edit /></el-icon>
+              <el-icon v-if="row.can_rename && !isReadonly" class="material-name-icon"><Edit /></el-icon>
             </span>
             <!-- Phase 107：表格材料从未保存过内容 → 「未填写」（整档提交会被它拦住）。
                  详情下发 `missing_entry_ids` 时**只**标命中的那几条（见 `isEntryUnfilled`）。 -->
@@ -1264,7 +1197,7 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
         <template #default="{ row }">
           <div class="row-actions">
             <el-button
-              v-if="row.can_edit"
+              v-if="row.can_edit && !isReadonly"
               link
               type="primary"
               size="small"
@@ -1286,7 +1219,7 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
             <!-- Phase 161：只有空文件材料保留「上传文件」入口；已有文件不再提供
                  「重新上传文件」——该动作会绕过审核直接生效，用户裁决移除。 -->
             <el-button
-              v-if="isFileMaterial(row) && row.can_edit && row.attachment_count === 0"
+              v-if="isFileMaterial(row) && row.can_edit && row.attachment_count === 0 && !isReadonly"
               link
               type="primary"
               size="small"
@@ -1313,7 +1246,7 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
             <!-- Phase 97 §4.1：删除按钮**只读**行内 delete_mode（direct / review 渲染，deny 不渲染）；
                  Phase 195：review / direct 都显示「删除」 -->
             <el-button
-              v-if="canDeleteRow(row)"
+              v-if="canDeleteRow(row) && !isReadonly"
               link
               type="danger"
               size="small"
@@ -1370,22 +1303,7 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
          附件挂载下线后，文件材料的正文由本行的「预览 / 下载」直接读取
          （`GET /archive-entries/{id}/material-file`），不再有第二个入口。 -->
 
-    <!-- 新增材料（**不会**创建新档案；Phase 72：每次新建，不再按年/学期幂等取旧） -->
-    <AppFormDialog v-model="addVisible" title="新增材料" width="440px">
-      <el-form label-width="90px">
-        <el-form-item label="材料名">
-          <el-input v-model="addForm.title" placeholder="可留空（提交时自动生成）" />
-        </el-form-item>
-      </el-form>
-      <div class="add-hint">
-        新增材料**不会**创建新档案，只往同一维护档案挂一份独立材料（各有自己的内容 / 版本 / PDF）；
-        提交后自动带上该档案配置的在线表格（一个档案只配一张表）。
-      </div>
-      <template #footer>
-        <el-button @click="addVisible = false">取消</el-button>
-        <el-button type="primary" @click="submitAdd">确定</el-button>
-      </template>
-    </AppFormDialog>
+    <!-- Phase 240：「新增材料」弹窗（新建空白材料·绑表）随入口一起下线。 -->
 
     <!-- 修改信息（Phase 73 §3.2）：只改材料名，不生成 revision、不出 PDF -->
     <AppFormDialog v-model="renameVisible" title="修改信息" width="440px">
@@ -1418,7 +1336,9 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
   font-weight: 600;
 }
 
-/* Phase 105 §三/§五：头部动作区（+ 新增材料 / 上传文件）。
+/* Phase 105 §三/§五：头部动作区。
+   Phase 240：`+ 新增材料 / 上传文件` 入口下线后，这里只剩「下载空白表模板」；
+   容器保留是为了就地右对齐（`justify-content` 由 `.material-header` 控制）。
    ⚠️ 「申请修改」已不在本区 —— 该入口 Phase 83 下线、phase91b 明确「不补」；
    `canRequestAmend` / `request-amend` 仅作调用方兼容保留，模板不渲染按钮。 */
 .material-actions {
@@ -1433,22 +1353,9 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
   margin-bottom: 8px;
 }
 
-/* Phase 130 §B1（甲）：**隐藏**的原生文件输入 —— 由 `+ 新增材料 ▾` 下拉的
-   「上传文件建材料」项程序化 `.click()` 触发（不走 `display: none`，避免个别浏览器
-   对隐藏 input 的程序化 click 失灵；移到布局流外 + 零尺寸即可）。 */
-.upload-entry-hidden {
-  position: absolute;
-  width: 0;
-  height: 0;
-  overflow: hidden;
-  opacity: 0;
-  pointer-events: none;
-}
-
-.upload-hidden-trigger {
-  display: block;
-  width: 0;
-  height: 0;
+/* Phase 234：只读态说明条 —— 与「修改中」提示同一条视觉节奏。 */
+.readonly-alert {
+  margin-bottom: 8px;
 }
 
 

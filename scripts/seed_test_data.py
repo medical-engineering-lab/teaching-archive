@@ -16,9 +16,9 @@ BASE = "http://127.0.0.1/api/v1"
 ROLE_TEACHER = 4
 COLLEGE_CS = 1          # 计算机学院
 COLLEGE_DZ = 2          # 电子工程学院
-ROOM_SOFT = 3           # 软件教研室
-ROOM_AI = 4             # 人工智能教研室
-ROOM_COMM = 5           # 通信教研室
+ROOM_SOFT = 3           # 计算机应用教研室
+ROOM_AI = 4             # 信息系统教研室
+ROOM_COMM = 5           # 生物信息教研室
 TOPIC_S1 = 1            # 基本建设
 FORM_DOC = 1            # 表1 发展史（doc）
 PASSWORD = "1234567890"
@@ -185,7 +185,7 @@ if code == "200" and isinstance(body, dict) and body.get("code") == 0:
 else:
     print("发布指定表格任务:", code, str(body)[:160])
 
-# ---------- 3. 档案数据（教师 1 / 软件教研室） ----------
+# ---------- 3. 档案数据（教师 1 / 计算机应用教研室） ----------
 def upload(name: str, no: str, *, submit: bool, who=None):
     who = who or (teacher1, t1_csrf, t1_jar)
     token, csrf, jar = who

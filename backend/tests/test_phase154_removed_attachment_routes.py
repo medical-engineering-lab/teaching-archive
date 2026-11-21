@@ -67,16 +67,40 @@ def _strip_docstring(src: str) -> str:
 # 1) 路由层
 # --------------------------------------------------------------------------- #
 def test_no_attachment_routes_anywhere() -> None:
+    """旧「附件挂载」路由全部下线。
+
+    Phase 241 是**唯一例外**，且形态不同：`/archive-forms/instances/{id}/field-attachments`
+    是「重复表某一行的某一格挂一份佐证 PDF」（`content` 里存 `attachment_id` 引用），
+    不是旧「整个实例 / 任务项挂一批附件」的通道 —— 没有列表接口、没有 `preview-pdf`、
+    不挂材料（`maintenance_item_id` 恒空）。这里只禁**旧形态**，新通道由
+    `test_phase241_field_attachment.py` 与 `test_form_engine.py` 的路由表单独钉。
+    """
     for module in (archives, archive_entries, maintenance, forms):
         paths = _paths(module)
-        leftover = [p for p in paths if "attachments" in p or "attachment_id" in p]
-        assert leftover == [], f"{module.__name__} 仍有附件路由：{leftover}"
+        legacy = [
+            p
+            for p in paths
+            if "field-attachments" not in p and ("attachments" in p or "attachment_id" in p)
+        ]
+        assert legacy == [], f"{module.__name__} 仍有旧附件路由：{legacy}"
 
 
 def test_archives_router_has_no_attachment_aggregate() -> None:
     paths = _paths(archives)
     assert "/archives/{archive_id}/attachments" not in paths
     assert "/archives/{archive_id}/entry-attachments" not in paths
+
+
+def test_phase241_field_attachment_channel_is_not_the_legacy_batch() -> None:
+    """Phase 241 的佐证通道 ≠ Phase 154 下线的「整实例挂一批附件」。"""
+    paths = _paths(forms)
+    assert "/archive-forms/instances/{instance_id}/field-attachments" in paths
+    assert "/archive-forms/field-attachments/{attachment_id}" in paths
+    assert "/archive-forms/field-attachments/{attachment_id}/file" in paths
+    # 旧形态不许回来：批量列表 / 预览 PDF
+    assert "/archive-forms/instances/{instance_id}/attachments" not in paths
+    assert "/archive-forms/task-items/{task_item_id}/attachments" not in paths
+    assert not any(p.endswith("/preview-pdf") for p in paths)
 
 
 def test_maintenance_router_has_no_member_attachment_channel() -> None:

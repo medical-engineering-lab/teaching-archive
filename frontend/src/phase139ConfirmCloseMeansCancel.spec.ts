@@ -23,7 +23,7 @@ import ElementPlus, { ElMessageBox } from 'element-plus'
 /** 与同目录其余 spec 一致：源码审查前**先剥注释**（JSDoc 会文档化符号，裸断言必误挂）。 */
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')

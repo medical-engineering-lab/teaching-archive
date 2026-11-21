@@ -214,7 +214,7 @@ async function openMenuPanel(wrapper: ReturnType<typeof mount>, title: string): 
  */
 function editorSource(): string {
   const fileUrl = new URL('./RichTextEditor.vue', import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 /** 去掉 JS 块 / 行注释与 HTML 注释 —— 只审**真正会渲染**的内容。 */
@@ -808,7 +808,7 @@ describe('RichTextEditor · Phase 131（标题也能挂段落属性 + 色板扩�
   it('⑳e **源码反向断言**：段落三维命令里不许再写死 `\'paragraph\'` 落点', () => {
     // 为什么审源码：写死后的失败是**静默的**（不报错、不改内容），DOM 断言抓不到「被改回去」。
     const fileUrl = new URL('../utils/tiptapToolbar.ts', import.meta.url)
-    const code = stripComments(readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8'))
+    const code = stripComments(readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8'))
     expect(code, '落点必须走 currentBlockType()').not.toContain("updateAttributes('paragraph'")
     expect(code, '读当前档位同理').not.toContain("getAttributes('paragraph'")
     expect(code).toContain('export function currentBlockType')

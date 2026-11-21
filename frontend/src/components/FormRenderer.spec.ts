@@ -87,7 +87,7 @@ describe('FormRenderer', () => {
     // ⚠️ jsdom 里 `el-table` 不渲染行体 → 单元格属性只能查**源码**（本仓既有做法）。
     // 钉住：placeholder 必须**条件化**，且不许退回写死的 `placeholder="数值"`。
     const fileUrl = new URL('./FormRenderer.vue', import.meta.url)
-    const source = readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+    const source = readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
     expect(source).toContain(":placeholder=\"editable ? '数值' : ''\"")
     expect(source, '不许退回写死占位').not.toContain('placeholder="数值"')
   })

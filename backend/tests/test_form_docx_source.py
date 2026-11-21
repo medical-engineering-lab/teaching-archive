@@ -200,12 +200,22 @@ def test_batch1_tables_2_to_17_configured() -> None:
 
 def test_batch1_required_and_options_discipline() -> None:
     """第一批复核纪律：原表无必填标注 → required 全 False（矩阵整体必填除外）；
-    原文无固定选项 → 不得配置 select choices。"""
+    原文无固定选项 → 不得配置 select choices。
+
+    Phase 230 例外：**语义确定的表头**（性别 / 职称 / 最后学历 / 是否X）由
+    `app.core.form_field_constraints` 统一收成下拉 —— 这是用户 2026-11-20 明确要求的
+    「这些内容都需要做限定，不然容易填错」，不是「凭感觉发明选项」。判据是
+    「这份定义在约束表里」，而不是"这个测试允许某些表有 choices"。
+    """
+    from app.core.form_field_constraints import constraint_for
+
     for no in ["2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14-1", "15", "16", "17"]:
         for spec in SEED_FORM_FIELDS[no]:
             is_matrix = spec["field_type"] == "matrix"
             assert not spec.get("required") or is_matrix, f"表{no} {spec['key']} 不得凭感觉必填"
             choices = (spec.get("options") or {}).get("choices")
+            if choices and constraint_for(spec["label"]) is not None:
+                continue
             assert not choices, f"表{no} {spec['key']} 原文无固定选项，不得发明 {choices}"
 
 

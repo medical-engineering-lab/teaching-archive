@@ -13,6 +13,13 @@ export interface ArchiveRow {
   archive_no: string
   category_id: number
   category_name: string | null
+  /**
+   * 2026-11-19（Phase 222）：栏目编码（`T02`）—— 用来下载该条目的 word 空白表模板
+   * （`GET /archive-categories/{code}/template`）。老接口可能没有，故可空。
+   */
+  category_code?: string | null
+  /** 该条目有没有 word 空白表模板（磁盘上没有就为 false，如 T39 教学任务书）。 */
+  has_template?: boolean
   college_id: number
   college_name: string | null
   department_id: number
@@ -40,6 +47,11 @@ export interface ArchiveRow {
   /** Phase 34：MAINTENANCE=维护档案 / PROJECT=项目档案，两类共用 archive 表 */
   archive_type?: string | null
   status: string
+  /**
+   * 2026-11-17：分配状态。`unassigned` = 院系级公共池（院系保存、尚未下发教研室），
+   * 列表状态列显示「未分配」，本院教研室主任可认领到本室。
+   */
+  assign_status?: 'assigned' | 'unassigned'
   current_version_id: number | null
   /** 列表「转换」列直接读当前版本状态（服务端批量装配）。 */
   current_version_status?: string | null
@@ -107,6 +119,20 @@ export interface ArchiveDetail extends ArchiveRow {
   revoke_blocked_reason?: string | null
   can_manage_archive?: boolean
   can_review_archive?: boolean
+  /**
+   * 2026-11-17：「重新打开」能力位 —— 把**已归档**档案退回草稿直接编辑
+   * （与「申请修改」不同：不产生新版本、不走审核，改完需重新提交归档）。
+   * 与后端 `archive_service.can_reopen_archive()` 同一真源，前端不重算角色。
+   */
+  can_reopen?: boolean
+  /** 不能重开的原因（后端中文串），作按钮 `title`。 */
+  reopen_blocked_reason?: string | null
+  /**
+   * 2026-11-17：「认领到本室」能力位 —— 教研室主任把院系级未分配档案拉到本室
+   * （`POST /archives/{id}/claim`）。与后端 `can_claim_archive()` 同一真源。
+   */
+  can_claim?: boolean
+  claim_blocked_reason?: string | null
   /**
    * Phase 74 §3.2：能否给该档案**新增材料**（维护档案：管理员，或「负责人 + 未归档 +
    * 未过截止」）。顶部主操作「提交新材料」按它显隐。
@@ -282,6 +308,11 @@ export interface ArchiveQuery {
   uploader_id?: number
   file_type?: string
   status?: string
+  /**
+   * 2026-11-17：分配状态筛选 —— `unassigned` = 院系级公共池（待教研室认领）。
+   * 与 `status` **正交**，两者可同时生效。
+   */
+  assign_status?: 'assigned' | 'unassigned'
   source?: string
   /** Phase 34：MAINTENANCE=维护档案 / PROJECT=项目档案 */
   archive_type?: string
@@ -533,6 +564,34 @@ export async function discardArchiveAmend(archiveId: number): Promise<ArchiveDet
   return unwrap(response.data)
 }
 
+/**
+ * 催办当期档案（Phase 233）：输入**档案 id**，服务端按负责人合并成一人一条。
+ *
+ * 为什么不复用 `remindTaskItems`（任务项催办）：它要求 item 挂在 `archive_annual_task` 上，
+ * 而台账档案 (`archive.task_item_id`) 多为空 —— 拿 item id 去催会整批 404。
+ */
+export interface ArchiveRemindResult {
+  /** 实际发出的通知条数（按人合并后）。 */
+  notified: number
+  /** 命中的负责人个数。 */
+  targets: number
+  /** 因未分配 / 审核中 / 已归档被跳过的档案数。 */
+  skipped_archives: number
+  /** 全部命中当天去重键（今天已经催过）。 */
+  deduplicated: boolean
+}
+
+export async function remindArchives(
+  archiveIds: number[],
+  note?: string | null,
+): Promise<ArchiveRemindResult> {
+  const response = await http.post<ApiEnvelope<ArchiveRemindResult>>('/archives/remind', {
+    archive_ids: archiveIds,
+    note: note?.trim() || null,
+  })
+  return unwrap(response.data)
+}
+
 export async function getArchive(archiveId: number): Promise<ArchiveDetail> {
   const response = await http.get<ApiEnvelope<ArchiveDetail>>(`/archives/${archiveId}`)
   return unwrap(response.data)
@@ -626,6 +685,148 @@ export async function revokeArchive(
   const response = await http.post<ApiEnvelope<ArchiveRevokeResult>>(
     `/archives/${archiveId}/revoke`,
     { reason },
+  )
+  return unwrap(response.data)
+}
+
+/**
+ * 2026-11-17：重新打开已归档档案 → 退回草稿（可直接编辑，改完重新提交归档）。
+ * 仅超管与持 `archive:reopen` 的学院管理员可调；后端闸门 `reopen_archive()`。
+ */
+export async function reopenArchive(
+  archiveId: number,
+  reason?: string,
+): Promise<ArchiveDetail> {
+  const response = await http.post<ApiEnvelope<ArchiveDetail>>(
+    `/archives/${archiveId}/reopen`,
+    { reason: reason ?? null },
+  )
+  return unwrap(response.data)
+}
+
+/**
+ * 2026-11-17：把**院系级未分配**档案认领到本室（教研室主任）。
+ * 认领后归属改为本教研室、`assign_status` 转 `assigned`，此后只有本室可见可写。
+ */
+export async function claimArchive(archiveId: number): Promise<ArchiveDetail> {
+  const response = await http.post<ApiEnvelope<ArchiveDetail>>(
+    `/archives/${archiveId}/claim`,
+  )
+  return unwrap(response.data)
+}
+
+/**
+ * Phase 226（2026-11-19 用户口径）：**逐项分配** —— 把某份档案换给另一位老师。
+ *
+ * 只改负责人（后端连带同步 OWNER 成员行），不产生档案版本、不动审核语义；
+ * 已作废 / 已删除 / 审核中的档案后端会拒绝（400），前端按钮也据此置灰。
+ */
+export async function assignArchive(
+  archiveId: number,
+  responsibleUserId: number,
+): Promise<ArchiveDetail> {
+  const response = await http.post<ApiEnvelope<ArchiveDetail>>(
+    `/archives/${archiveId}/assign`,
+    { responsible_user_id: responsibleUserId },
+  )
+  return unwrap(response.data)
+}
+
+/** 批量分配里「哪一条为什么没分出去」。 */
+export interface ArchiveBatchAssignFailure {
+  archive_id: number
+  name: string | null
+  reason: string
+  code: number | null
+}
+
+/** 批量分配结果：成功 / 本来就是这个人（skipped）/ 失败，分开报。 */
+export interface ArchiveBatchAssignResult {
+  total: number
+  assigned: number[]
+  skipped: number[]
+  failed: ArchiveBatchAssignFailure[]
+}
+
+/**
+ * Phase 227（2026-11-19 用户口径）：**勾选多条 → 一次分给同一位老师**。
+ *
+ * 后端逐条尽力而为（每条独立 SAVEPOINT）：某条在审核中 / 已作废 / 未认领时
+ * 只跳过那一条，其余照常完成，失败原因在 `failed` 里逐条回传。
+ */
+export async function batchAssignArchives(
+  archiveIds: number[],
+  responsibleUserId: number,
+): Promise<ArchiveBatchAssignResult> {
+  const response = await http.post<ApiEnvelope<ArchiveBatchAssignResult>>(
+    '/archives/batch-assign',
+    { archive_ids: archiveIds, responsible_user_id: responsibleUserId },
+  )
+  return unwrap(response.data)
+}
+
+/** 学年任务发布前的盘点（只读）：逐目标 + 合计。 */
+export interface AnnualTaskTarget {
+  department_id: number
+  department_name: string | null
+  /** `department_id === college_id` ⇒ 院系自己那套（负责人是院系管理员） */
+  is_college: boolean
+  total: number
+  existing: number
+  missing: number
+  created: number
+  skipped: number
+}
+
+export interface AnnualTaskPreview {
+  year: number
+  targets: AnnualTaskTarget[]
+  total: number
+  existing: number
+  missing: number
+}
+
+/** 学年任务发布结果（幂等：重复发布只补缺口）。 */
+export interface AnnualTaskPublishResult {
+  year: number
+  targets: AnnualTaskTarget[]
+  total: number
+  created: number
+  skipped: number
+  archive_ids: number[]
+}
+
+/**
+ * 盘点「本学年 · 选中教研室（+ 院系本身）还缺多少项」。
+ *
+ * 2026-11-19 用户口径（第二轮）：发布人是**院系负责人**，一次覆盖本院多个教研室，
+ * 因此入参是 `departmentIds` 列表 + `includeCollege` 开关，不是单个教研室。
+ */
+export async function previewAnnualTask(
+  year: number,
+  departmentIds: number[],
+  includeCollege = false,
+): Promise<AnnualTaskPreview> {
+  const response = await http.get<ApiEnvelope<AnnualTaskPreview>>('/archives/annual-task/preview', {
+    params: { year, department_ids: departmentIds, include_college: includeCollege },
+    // axios 默认把数组序列化成 `a[]=1&a[]=2`，FastAPI 的 list[int] Query 认的是重复 key
+    paramsSerializer: { indexes: null },
+  })
+  return unwrap(response.data)
+}
+
+export async function publishAnnualTask(
+  year: number,
+  departmentIds: number[],
+  includeCollege = false,
+): Promise<AnnualTaskPublishResult> {
+  const response = await http.post<ApiEnvelope<AnnualTaskPublishResult>>(
+    '/archives/annual-task/publish',
+    null,
+    {
+      params: { year, department_ids: departmentIds, include_college: includeCollege },
+      paramsSerializer: { indexes: null },
+    },
   )
   return unwrap(response.data)
 }

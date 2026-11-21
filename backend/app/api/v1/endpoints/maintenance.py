@@ -467,12 +467,13 @@ async def get_config_options(
 @router.get(
     "/self/assignments",
     response_model=ApiResponse[dict[str, Any]],
-    summary="我维护的档案：列表（服务端强制 user_id = 本人）",
+    summary="维护档案：列表（服务端强制 user_id = 本人）",
 )
 async def list_self_assignments(
     status: Annotated[str | None, Query(max_length=20)] = None,
     year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
     term: Annotated[int | None, Query(ge=0, le=2)] = None,
+    include_archived: Annotated[bool, Query()] = False,
     session: AsyncSession = Depends(get_session),
     principal: Principal = Depends(_self_view),
     page: Annotated[int, Query(ge=1)] = 1,
@@ -484,6 +485,7 @@ async def list_self_assignments(
         status=status,
         year=year,
         term=term,
+        include_archived=include_archived,
         page=page,
         page_size=page_size,
     )

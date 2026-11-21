@@ -5,7 +5,7 @@
 填报周期是**栏目元数据备注**（轻量 C），不改变学年任务生成逻辑（Q1）。
 
 内容（全部幂等，按唯一键 upsert）：
-1. 组织：2 个学院 + 每学院 2 个教研室
+1. 组织：1 个学院（医学信息学系）+ 4 个教研室
 2. 用户：每教研室 2 名教师（共 8 名，密码取环境变量 DEMO_PASSWORD，默认随机）
 3. 栏目树：9 大类 + 70+ 子栏目（code = 表号，如 T18-1）
 4. 当前学年全部叶栏目的 GLOBAL 年度要求（FIXED=1）
@@ -188,15 +188,15 @@ def category_description(item: DemoCategory) -> str:
 
 
 COLLEGES = [
-    ("C-JX", "计算机学院"),
-    ("C-DZ", "电子工程学院"),
+    # 2026-11-17：合并为单一学院「医学信息学系」（原 计算机学院 + 电子工程学院）
+    ("C-JX", "医学信息学系"),
 ]
 
 ROOMS = [
-    ("C-JX", "R-JX-RJ", "软件教研室"),
-    ("C-JX", "R-JX-AI", "人工智能教研室"),
-    ("C-DZ", "R-DZ-TX", "通信教研室"),
-    ("C-DZ", "R-DZ-DZ", "电子信息教研室"),
+    ("C-JX", "R-JX-RJ", "计算机应用教研室"),
+    ("C-JX", "R-JX-AI", "信息系统教研室"),
+    ("C-JX", "R-DZ-TX", "生物信息教研室"),
+    ("C-JX", "R-DZ-DZ", "数理教研室"),
 ]
 
 
@@ -262,7 +262,7 @@ def _sample_docx() -> bytes:
     from docx import Document
 
     document = Document()
-    document.add_heading("软件教研室教学档案（演示样本）", level=1)
+    document.add_heading("计算机应用教研室教学档案（演示样本）", level=1)
     document.add_paragraph("本文件由 TAMS 演示种子脚本生成，用于验证 DOCX 上传 → PDF 转换链路。")
     table = document.add_table(rows=3, cols=3)
     table.style = "Table Grid"
@@ -409,10 +409,18 @@ async def retire_legacy_teachers(session) -> dict[str, int]:
 
 
 async def demo_teacher_users(session) -> list[User]:
-    """按 `demo_accounts.TEACHERS` 顺序返回 8 位演示教师（必须都已归属学院+教研室）。"""
-    from scripts.demo_accounts import TEACHERS
+    """按 `demo_accounts.TEACHERS` 顺序返回演示教师（必须都已归属学院+教研室）。
 
-    usernames = [item.username for item in TEACHERS]
+    「暂不设置档案」的教研室（`ARCHIVE_EXCLUDED_ROOM_CODES`）教师跳过——
+    任务发布 / 演示档案上传都不得为其生成数据（2026-11-18 用户裁决）。
+    """
+    from scripts.demo_accounts import ARCHIVE_EXCLUDED_ROOM_CODES, TEACHERS
+
+    usernames = [
+        item.username
+        for item in TEACHERS
+        if item.room not in ARCHIVE_EXCLUDED_ROOM_CODES
+    ]
     rows = (
         await session.scalars(
             select(User).where(User.username.in_(usernames), User.deleted_at.is_(None))

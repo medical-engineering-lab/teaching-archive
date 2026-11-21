@@ -38,7 +38,13 @@ vi.mock('@/utils/realtime', () => ({
   stopRealtime: vi.fn(),
 }))
 
-vi.mock('@/views/OrganizationView.vue', () => ({ default: { template: '<div />' } }))
+vi.mock('@/views/OrganizationView.vue', () => ({
+  default: {
+    name: 'OrganizationViewStub',
+    props: ['initialTab', 'collegeId', 'readOnlyOrg', 'showSearch'],
+    template: '<div class="org-stub" />',
+  },
+}))
 /**
  * Phase 179：人员列表要能被断言「收到了什么 props」（`show-search` / 组织 id），
  * 所以 stub 必须声明 props + name —— 否则 `findComponent` 找不到，也读不到 props。
@@ -197,18 +203,19 @@ describe('Phase 179：纯教研管理员的人员页瘦身', () => {
     expect((wrapper.vm as unknown as { activeTab: string }).activeTab).toBe('members')
   })
 
-  it('学院管理员保持完整形态：搜索卡 + 组织树 + 页签，人员列表自带搜索框', async () => {
+  it('学院管理员保持完整形态：组织树 + 页签；搜索收归超管（搜索卡与子视图搜索框都不给）', async () => {
+    // 2026-11-18（用户裁决）：搜索功能仅超管可见 —— 学院管理员只浏览不搜索。
     const wrapper = factory(['COLLEGE_ADMIN'])
     await flushPromises()
-    expect(controls(wrapper)).toEqual({ search: true, tree: true, tabs: true, users: true })
-    // 完整形态**不传** show-search —— 交给 UsersView 的 withDefaults(true)，不在这里重复默认值
-    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBeUndefined()
+    expect(controls(wrapper)).toEqual({ search: false, tree: true, tabs: true, users: true })
+    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBe(false)
+    expect(wrapper.findComponent({ name: 'OrganizationViewStub' }).props('showSearch')).toBe(false)
   })
 
-  it('多角色账号（教研 + 学院）不算纯教研，保持完整形态', async () => {
+  it('多角色账号（教研 + 学院）不算纯教研，保持完整形态（树 + 页签，仍无搜索）', async () => {
     const wrapper = factory(['DEPARTMENT_ADMIN', 'COLLEGE_ADMIN'])
     await flushPromises()
-    expect(controls(wrapper)).toEqual({ search: true, tree: true, tabs: true, users: true })
+    expect(controls(wrapper)).toEqual({ search: false, tree: true, tabs: true, users: true })
   })
 
   it('实时刷新：纯教研收到 org-users 事件也不重拉组织树', async () => {
@@ -220,6 +227,48 @@ describe('Phase 179：纯教研管理员的人员页瘦身', () => {
     rt.ready.forEach((handler) => handler())
     await flushPromises()
     expect(mocks.fetchTree).not.toHaveBeenCalled()
+  })
+})
+
+describe('2026-11-18：搜索功能仅超管可见（用户裁决）', () => {
+  it('超管：统一搜索卡在，两个子视图都收到 showSearch=true', async () => {
+    const wrapper = factory(['SUPER_ADMIN'])
+    await flushPromises()
+    expect(wrapper.find('.search-bar').exists()).toBe(true)
+    // 两个页签内容都会挂载（el-tab-pane 非 lazy），OrganizationView / UsersView 各一个实例
+    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBe(true)
+    expect(wrapper.findComponent({ name: 'OrganizationViewStub' }).props('showSearch')).toBe(true)
+  })
+
+  it('学院管理员：搜索卡不渲染，子视图 showSearch=false', async () => {
+    const wrapper = factory(['COLLEGE_ADMIN'])
+    await flushPromises()
+    expect(wrapper.find('.search-bar').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBe(false)
+    expect(wrapper.findComponent({ name: 'OrganizationViewStub' }).props('showSearch')).toBe(false)
+  })
+
+  it('教师：同样只浏览不搜索', async () => {
+    const wrapper = factory(['TEACHER'])
+    await flushPromises()
+    expect(wrapper.find('.search-bar').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBe(false)
+    expect(wrapper.findComponent({ name: 'OrganizationViewStub' }).props('showSearch')).toBe(false)
+  })
+
+  it('多角色（教研 + 学院）不是超管，也不给搜索', async () => {
+    const wrapper = factory(['DEPARTMENT_ADMIN', 'COLLEGE_ADMIN'])
+    await flushPromises()
+    expect(wrapper.find('.search-bar').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBe(false)
+    expect(wrapper.findComponent({ name: 'OrganizationViewStub' }).props('showSearch')).toBe(false)
+  })
+
+  it('纯教研分支的人员列表保持 showSearch=false（既有瘦身不受影响）', async () => {
+    const wrapper = factory(['DEPARTMENT_ADMIN'])
+    await flushPromises()
+    expect(wrapper.find('.search-bar').exists()).toBe(false)
+    expect(wrapper.findComponent({ name: 'UsersViewStub' }).props('showSearch')).toBe(false)
   })
 })
 

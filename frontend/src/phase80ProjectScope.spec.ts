@@ -10,32 +10,49 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '') // 去掉 URL 前导斜杠（Windows 盘符）
   return readFileSync(filePath, 'utf-8')
 }
 
-describe('Phase 80 学院下发：表格改单选', () => {
+describe('Phase 80 学院下发：表格改单选（2026-11-19 去掉「完成形式」后仍成立）', () => {
   const raw = source('./components/CollegeProjectPanel.vue')
 
-  it('表格控件是单选（el-select + selectedFormId），不再有多选勾选', () => {
-    expect(raw).toContain('const selectedFormId = ref<number | null>(null)')
-    expect(raw).toContain('表格（必选一张）')
+  it('2026-11-19：学院下发不再选表 —— 「表格」下拉整体下线', () => {
+    // 用户裁决：表一律由教研室在「项目配置」里定，学院只定"给谁 / 什么类别 / 什么时候交"。
+    expect(raw).not.toContain('label="表格"')
+    expect(raw).not.toContain('const selectedFormId = ref<number | null>(null)')
+    expect(raw).not.toContain('const formOptions = computed(')
     expect(raw).not.toContain('selectedFormIds')
     expect(raw).not.toContain('<el-checkbox')
-    expect(raw).not.toContain('可多选，可留空')
   })
 
-  it('在线填表未选表 → 发布按钮置灰 + 载荷仍发长度 1 的数组', () => {
-    expect(raw).toContain('const dispatchBlocked = computed(')
-    expect(raw).toContain(':disabled="!canDispatch || dispatchBlocked"')
-    expect(raw).toContain(
-      'form_ids: isForm && selectedFormId.value !== null ? [selectedFormId.value] : [],',
-    )
+  it('载荷固定「两可」模式，且不再发 form_ids', () => {
+    // 后端缺省是 FORM_ONLY（且必须带 form_ids），所以这个字段不能省，只能写死。
+    expect(raw).toContain("archive_mode: 'FORM_AND_ATTACHMENT',")
+    expect(raw).not.toContain('form_ids:')
+    expect(raw).not.toContain('hasForm')
   })
 
-  it('切到「仅附件」清掉已选表格（仅附件不允许选表）', () => {
-    expect(raw).toContain('function onModeChange(): void {')
-    expect(raw).toContain('@change="onModeChange"')
+  it('「完成形式」单选已下线，模式不再由界面推导', () => {
+    // 2026-11-19 用户裁决：在线填表 / 仅文件 二选一去掉（多一次点击且会把模式锁死）
+    expect(raw).not.toContain('el-radio-group v-model="mode"')
+    expect(raw).not.toContain('function onModeChange')
+    expect(raw).not.toContain('const dispatchBlocked')
+  })
+
+  it('「教研室主任为负责人」默认开启', () => {
+    expect(raw).toContain('use_director: true,')
+    // 默认值不能再用"拦人式"校验把「不选教研室 = 只建项目」堵死，改为提交时按语义收敛
+    expect(raw).toContain('form.value.use_director && form.value.department_ids.length > 0')
+    expect(raw).not.toContain('勾选「教研室主任为负责人」前，请先选择下发教研室')
+  })
+
+  it('「档案类别」下拉 = 全部 + 栏目树一级类别的全称', () => {
+    expect(raw).toContain('label="全部"')
+    expect(raw).toContain(':label="`${c.code} ${c.name}`"')
+    expect(raw).toContain('v-for="c in categoryNodes"')
+    // 不再从表格 theme_code 反推主题（那样只能看到配了表的 5 个）
+    expect(raw).not.toContain('const topicOptions = computed(')
   })
 })
 

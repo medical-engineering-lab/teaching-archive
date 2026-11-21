@@ -68,7 +68,7 @@ import {
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8')
 }
 
 function stripComments(text: string): string {

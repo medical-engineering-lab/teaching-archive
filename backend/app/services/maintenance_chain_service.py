@@ -1701,6 +1701,7 @@ async def list_member_project_materials(
     status: str | None = None,
     year: int | None = None,
     term: int | None = None,
+    include_archived: bool = False,
 ) -> list[tuple[MaintenanceItem, int, str, int | None]]:
     """Phase 92 §I.3（候选 A）：「我是成员的项目档案」下**未派发**的材料（只读）。
 
@@ -1712,6 +1713,9 @@ async def list_member_project_materials(
     - 档案是**项目档案**、**未归档**（`archive.status != 'archived'`）、未软删；
     - 角色收敛：`OWNER` → 该档案**全部**材料；`CONTRIBUTOR` → **只收自己那条**
       （`item.user_id == 我`）。
+
+    `include_archived=True`（Phase 239）：放开「未归档」这一条，给「维护档案」页的
+    「已归档」状态卡用；其它调用方保持默认（排除归档）。
 
     `status` 过滤口径见 §I.3.2：请求 `cancelled` 直接空（合成行恒为非作废材料）；
     请求 `active`（「维护中」）收全部非作废材料；其它值按材料状态精确匹配。
@@ -1736,7 +1740,6 @@ async def list_member_project_materials(
             MaintenanceItem.assignment_id.is_(None),
             MaintenanceItem.status != "cancelled",
             Archive.archive_type == str(ArchiveType.PROJECT),
-            Archive.status != str(ArchiveStatus.ARCHIVED),
             Archive.deleted_at.is_(None),
             or_(
                 ArchiveMember.role == str(ArchiveMemberRole.OWNER),
@@ -1745,6 +1748,8 @@ async def list_member_project_materials(
         )
         .order_by(MaintenanceItem.id.desc())
     )
+    if not include_archived:
+        stmt = stmt.where(Archive.status != str(ArchiveStatus.ARCHIVED))
     if status and status != "active":
         stmt = stmt.where(MaintenanceItem.status == status)
     if year:
@@ -1883,6 +1888,7 @@ async def list_assignments(
     role_code: str | None = None,
     force_user_id: int | None = None,
     maintenance_only: bool = False,
+    include_archived: bool = False,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> dict[str, Any]:
@@ -1897,6 +1903,8 @@ async def list_assignments(
       （学院管理员自己的维护项 `department_id` 为空，走组织范围会被漏掉）；
     - `maintenance_only`：Phase 171 配置面板专用——排除项目档案绑定的配置行，
       只留维护档案（未派发行保留，供修复 / 清理）；
+    - `include_archived`：Phase 239「维护档案」页专用——把 Phase 150 排除掉的
+      已归档行**放回来**（那页有「已归档」状态卡）。默认 False，其它入口不受影响；
     - 行：教师 / 主题 / 表格（无表 = 仅附件）/ 学年学期 / 截止时间 / 状态。
     """
     from sqlalchemy import func
@@ -1968,6 +1976,11 @@ async def list_assignments(
     # 未派发行（MaintenanceItem 为空）保留，供既有「修复」/清理入口处理；
     # 有材料但档案已归档 → 排除。项目合成行由 list_member_project_materials
     # 自行排除 archived，口径一致。
+    #
+    # Phase 239（2026-11-20 用户裁决）：「维护档案」页加了「已归档」状态卡，
+    # 点了要能看到对应档案 ⇒ 该页必须能拿到归档行。做法是**加开关而不是改默认**：
+    # `include_archived=True` 只在 `/maintenance/self/assignments` 由那一页传，
+    # 「维护档案配置」等其它入口继续按 Phase 150 排除。
     visible_condition = or_(
         MaintenanceItem.archive_id.is_(None),
         Archive.status != str(ArchiveStatus.ARCHIVED),
@@ -1980,8 +1993,10 @@ async def list_assignments(
             isouter=True,
         )
         .join(Archive, Archive.id == MaintenanceItem.archive_id, isouter=True)
-        .where(*conditions, visible_condition)
+        .where(*conditions)
     )
+    if not include_archived:
+        base = base.where(visible_condition)
     offset, limit = _paginate(page, page_size)
     # Phase 92 §I.3（候选 A）：「我维护的档案」通道（`force_user_id`）除派发行外，还要
     # 并入「我是成员的项目档案下、未派发、未作废的材料」合成行。
@@ -1992,6 +2007,7 @@ async def list_assignments(
             status=status,
             year=year,
             term=term,
+            include_archived=include_archived,
         )
         if force_user_id
         else []
@@ -2003,22 +2019,22 @@ async def list_assignments(
         ).all()
         total = 0
     else:
-        total = int(
-            await session.scalar(
-                select(func.count())
-                .select_from(
-                    select(MaintenanceAssignment.id)
-                    .join(
-                        MaintenanceItem,
-                        MaintenanceItem.assignment_id == MaintenanceAssignment.id,
-                        isouter=True,
-                    )
-                    .join(Archive, Archive.id == MaintenanceItem.archive_id, isouter=True)
-                    .where(*conditions, visible_condition)
-                    .subquery()
-                )
+        count_stmt = (
+            select(MaintenanceAssignment.id)
+            .join(
+                MaintenanceItem,
+                MaintenanceItem.assignment_id == MaintenanceAssignment.id,
+                isouter=True,
             )
-            or 0
+            .join(Archive, Archive.id == MaintenanceItem.archive_id, isouter=True)
+            .where(*conditions)
+        )
+        # 与 `base` 同源：`include_archived` 时计数也不再排除归档行（否则「已归档」
+        # 卡点开是空的、分页也算错）
+        if not include_archived:
+            count_stmt = count_stmt.where(visible_condition)
+        total = int(
+            await session.scalar(select(func.count()).select_from(count_stmt.subquery())) or 0
         )
         rows = (
             await session.execute(
@@ -3935,7 +3951,13 @@ async def submit_item(
         # Phase 73 §5.1：提交**不再改档案状态**——建档即 draft（未归档），
         # 概览显示「进行中」；只有 auto_submit_due 到期才置 archived。
         # （Phase 64-72 的「status 恒为 archived」登记态口径就此废止。）
-        archive.archive_type = ArchiveType.MAINTENANCE
+        #
+        # 2026-11-19 修复：**项目档案不能在这里被改成维护档案**。
+        # 项目成员的维护项挂在项目档案上（`maintenance_item.archive_id` = 项目档案），
+        # 原来无条件赋值会把 `archive_type` 从 PROJECT 洗成 MAINTENANCE ——
+        # 项目档案随即从「项目档案」页签消失、编号口径也变，且不可逆。
+        if str(getattr(archive, "archive_type", "") or "") != str(ArchiveType.PROJECT):
+            archive.archive_type = ArchiveType.MAINTENANCE
         await session.flush()
         # Phase 72：提交 = `submit` 版本 + 归档 PDF（可多次）；编号/材料名留空自动生成。
         # PDF 失败只写 note，不阻断提交。
@@ -4923,6 +4945,45 @@ async def _fallback_category(session: AsyncSession) -> int:
     return int(node_id)
 
 
+def _category_locked_by_college(archive: Archive) -> bool:
+    """「档案类别」是否已被学院锁定（来源 COLLEGE/ADMIN/OVERRIDE）。
+
+    2026-11-19：下发弹窗选「全部」时**不写** `category_id` 的来源，于是这里返回 False，
+    教研室配置时可自由选表；选了具体类别才锁，只能在该类别子树里选。
+    """
+    entry = _config_sources(archive).get("category_id")
+    if not isinstance(entry, dict):
+        return False
+    return str(entry.get("source") or "") in CONFIG_LOCKING_SOURCES
+
+
+async def _allowed_form_ids_in_category(session: AsyncSession, category_id: int) -> set[int]:
+    """某个档案类别（一级 S 或叶子栏目）下允许配置的**表格 id 集合**。
+
+    项目档案挂的是**一级类别**（S1–S9），表格挂的是**叶子栏目**（T01–T85），
+    两者不是同一个节点 —— 所以要按**子树**取，不能按 `category_id` 等值反查
+    （等值反查在旧实现里恒为空，等于把所有表格都挡掉）。
+    """
+    node = await session.get(ArchiveCategory, int(category_id))
+    if node is None:
+        return set()
+    ids = [int(node.id)]
+    if int(getattr(node, "level", 1) or 1) == 1:
+        children = await session.scalars(
+            select(ArchiveCategory.id).where(
+                ArchiveCategory.parent_id == int(node.id),
+                ArchiveCategory.deleted_at.is_(None),
+            )
+        )
+        ids.extend(int(c) for c in children.all())
+    conds = [ArchiveForm.category_id.in_(ids)]
+    code = str(getattr(node, "code", "") or "")
+    if code:
+        conds.append(ArchiveForm.theme_code == code)
+    rows = await session.scalars(select(ArchiveForm.id).where(or_(*conds)))
+    return {int(r) for r in rows.all()}
+
+
 async def _ensure_project_member_visibility_item(
     session: AsyncSession,
     *,
@@ -5116,6 +5177,18 @@ async def create_project(
     if year and not (2000 <= year <= 2100):
         raise bad_request("学年不合法", ErrorCode.INVALID_PARAMETER)
     category_id = int(getattr(payload, "category_id", 0) or 0)
+    # 2026-11-19（用户口径）：下发弹窗的「档案类别」= 一级栏目（S1–S9）。
+    # 传了就是**学院定了类别**（锁 category_id，教研室只能在该类别子树里选表）；
+    # 不传 = 选了「全部」→ 不限类别，类别不锁，教研室可自由选表。
+    # 与 `category_id` 分开是因为两者语义不同：前者是"类别（主题）"，后者是"落档栏目"。
+    topic_id = int(getattr(payload, "topic_id", 0) or 0)
+    if topic_id:
+        topic = await session.get(ArchiveCategory, topic_id)
+        if topic is None or topic.deleted_at is not None:
+            raise not_found(f"档案类别 #{topic_id} 不存在")
+        category_id = topic_id
+    # 「学院是否明确选了类别」—— 决定下面锁不锁 category_id（全部 = 不锁）。
+    explicit_category = bool(category_id)
     form_ids_early = [int(f) for f in (getattr(payload, "form_ids", None) or [])]
     if not category_id:
         # Phase 54：新增项目档案弹窗不再让用户选栏目 —— 后端自行解析：
@@ -5317,15 +5390,24 @@ async def create_project(
         # Phase 69：学院下发时把「学院已定」的字段记成来源（**锁**）。
         # 教研室自己建的项目（`maintenance:project:config`）由
         # `config_source_for_principal` 判定为 `DEPARTMENT` → 不锁。
+        #
+        # 2026-11-19：「档案类别」选「全部」时**不锁** —— 类别只是兜底落点，
+        # 教研室可以按自己选的表格落到任意类别（配置页会把 category_id 写实）。
+        # 锁不锁由这里是否传 `category_id` 决定，下游「主题闸门」读同一处来源。
+        locked_updates: dict[str, Any] = {
+            "archive_mode": mode,
+            "form_ids": list(form_ids),
+            "deadline": deadline,
+            "owner_user_id": owner_id,
+        }
+        if explicit_category:
+            # topic_id 有值 = 学院明确选了类别；payload 直接给 category_id 的
+            # 老通道（直建）同样视为已定类别 —— 两者都要锁。
+            # 选「全部」时 explicit_category 为 False，category_id 只是兜底落点，不锁。
+            locked_updates["category_id"] = int(archive.category_id or 0) or None
         _write_config_sources(
             archive,
-            updates={
-                "archive_mode": mode,
-                "category_id": int(archive.category_id or 0) or None,
-                "form_ids": list(form_ids),
-                "deadline": deadline,
-                "owner_user_id": owner_id,
-            },
+            updates=locked_updates,
             source=config_source_for_principal(principal),
             by=int(principal.user_id),
         )
@@ -6855,43 +6937,27 @@ async def configure_project(
         if uid not in requested_member_ids:
             requested_member_ids.append(uid)
 
-    # 2026-10-05（需求）：学院只定主题（未勾表）时，教研室可在**该主题下的任意表**中
-    # 选 1 张（也可不选）。主题按档案栏目反查到的表的 `theme_code` 认定 ——
-    # 一个主题（S1）下可能同时有多个栏目（10/11/12），不能只按 category_id 卡。
+    # 2026-11-19（用户口径）：「档案类别」闸门。
+    #
+    # 语义：学院下发放手时**只有明确选了类别**才限制表格范围（`category_id` 的来源是
+    # COLLEGE/ADMIN/OVERRIDE 即视为锁定）；选「全部」= 不限，教研室里可自由选表。
+    # 旧实现有两个坑：
+    #   ① 只看 `archive.category_id` 有没有值 —— 而它永远有值（NOT NULL + 兜底到 S1），
+    #      于是「仅文件下发」的项目在配置阶段选任何表都被 400 挡死；
+    #   ② 用 `ArchiveForm.category_id == 档案栏目` 精确反查 —— 而项目档案挂的是
+    #      **一级类别**（S1–S9），没有任何表直接挂在 S1 上，反查必然为空 → 同上 400。
+    # 现在改为：类别未锁 → 直接放开；类别已锁 → 允许该类别**子树**下的全部表格。
     if (
         college_locked
         and archive.category_id
         and effective_form_ids
         and not locked_form_ids
+        and _category_locked_by_college(archive)
     ):
-        theme_code = await session.scalar(
-            select(ArchiveForm.theme_code)
-            .where(ArchiveForm.category_id == int(archive.category_id))
-            .limit(1)
-        )
-        if theme_code:
-            allowed_ids = set(
-                (
-                    await session.scalars(
-                        select(ArchiveForm.id).where(
-                            ArchiveForm.theme_code == theme_code
-                        )
-                    )
-                ).all()
-            )
-        else:
-            allowed_ids = set(
-                (
-                    await session.scalars(
-                        select(ArchiveForm.id).where(
-                            ArchiveForm.category_id == int(archive.category_id)
-                        )
-                    )
-                ).all()
-            )
+        allowed_ids = await _allowed_form_ids_in_category(session, int(archive.category_id))
         if not set(effective_form_ids) <= allowed_ids:
             raise bad_request(
-                "学院已确定主题，只能选择该主题下的表格",
+                "学院已确定档案类别，只能选择该类别下的表格",
                 ErrorCode.INVALID_PARAMETER,
             )
 
@@ -6909,6 +6975,20 @@ async def configure_project(
         raise bad_request(
             "仅附件模式不能再挂表格，请改模式或清空表格", ErrorCode.INVALID_PARAMETER
         )
+
+    # 2026-11-19：「档案类别」选「全部」时，档案先按首个类别兜底（S1）；
+    # 教研室一旦定了表格，就把档案归到**该表格所在栏目**，否则会出现
+    # 「档案类别=基本建设、里面填的却是教学制度类表格」的错位。
+    # 只在类别**未被学院锁定**时归位 —— 学院选了具体类别就该听学院的。
+    if assignments_in and not _category_locked_by_college(archive):
+        first_form = await session.get(ArchiveForm, int(assignments_in[0]["form_id"]))
+        if (
+            first_form is not None
+            and first_form.category_id is not None
+            and int(first_form.category_id) != int(getattr(archive, "category_id", 0) or 0)
+        ):
+            archive.category_id = int(first_form.category_id)
+            await session.flush()
 
     # Archive 表没有 term 列（学年是主维度、学期是子维度，由配置阶段传入），故只取 payload
     year = int(getattr(payload, "year", 0) or archive.year)
@@ -7787,10 +7867,14 @@ async def list_self_assignments(
     status: str | None = None,
     year: int | None = None,
     term: int | None = None,
+    include_archived: bool = False,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> dict[str, Any]:
-    """「我维护的档案」列表：服务端强制 `user_id = 本人`。"""
+    """「维护档案」列表：服务端强制 `user_id = 本人`。
+
+    Phase 239：`include_archived` 由该页的四张状态卡决定（要看到「已归档」那一桶）。
+    """
     return await list_assignments(
         session,
         principal=principal,
@@ -7798,6 +7882,7 @@ async def list_self_assignments(
         year=year,
         term=term,
         force_user_id=int(principal.user_id),
+        include_archived=include_archived,
         page=page,
         page_size=page_size,
     )

@@ -51,14 +51,43 @@ function factory(props: Record<string, unknown> = {}) {
 }
 
 describe('ArchiveOverviewTab（Phase 67）', () => {
-  it('渲染档案级只读元数据', () => {
+  /**
+   * 2026-11-18 用户裁决：「这种页面都改为只显示档案标题和编号就可以」。
+   * 概览从 9 行属性表砍到 2 行 —— 断言从「包含全部标签」翻转成「只包含这两个 + 其余都不在」。
+   */
+  it('只渲染「档案名称 + 档案编号」两行（2026-11-18 精简）', () => {
     const wrapper = factory()
     const text = wrapper.text()
-    for (const label of ['档案编号', '档案类型', '栏目', '学年', '负责人', '上传人', '说明']) {
-      expect(text).toContain(label)
-    }
+    expect(text).toContain('档案名称')
+    expect(text).toContain('教学活动')
+    expect(text).toContain('档案编号')
     expect(text).toContain('M-151')
-    expect(text).toContain('说明文本')
+
+    // 下线字段：一个都不许回流
+    for (const gone of [
+      '档案类型',
+      '栏目',
+      '学年',
+      '负责人',
+      '上传人',
+      '档案状态',
+      '最近更新',
+      '截止日期',
+      '说明',
+    ]) {
+      expect(text).not.toContain(gone)
+    }
+    expect(text).not.toContain('说明文本')
+  })
+
+  it('表格只剩 2 个描述项（不是靠 CSS 藏起来）', () => {
+    const wrapper = factory()
+    expect(wrapper.findAll('.el-descriptions__label')).toHaveLength(2)
+  })
+
+  it('状态不靠概览表呈现 —— 该由抽屉顶部标签承担', () => {
+    // 组件里不再 import 状态工具函数，避免两处各渲染一次状态
+    expect(factory().text()).not.toContain('已归档')
   })
 
   it('can_edit_metadata=false → **不渲染任何信息入口**（2026-10-13 用户口径：没编辑权限就不给入口）', () => {

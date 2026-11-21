@@ -60,37 +60,69 @@ const portalInfo = computed(() => (portalRole.value ? PORTALS[portalRole.value] 
 /**
  * 测试快捷登录（联调用）。
  *
- * 2026-10-01：按需求提供测试账号一键登录；2026-10-22 扩为 4 个管理账号
- * + 8 位计算机学院/软件教研室教师。正式上线请把
- * `QUICK_LOGIN_ENABLED` 改为 false（或直接删掉本段与模板里的快捷登录卡片）。
+ * 2026-10-01：按需求提供测试账号一键登录；2026-10-22 扩为管理账号 + 本系教师。
+ * 2026-11-18：换成《信息-2026年基础工作量统计表》**真实花名册**（2 系统账号 +
+ * 3 位教研室主任 + 每室 2 位教师代表；完整 17 人名单见 backend/scripts/demo_accounts.py，
+ * 登录名 = 工号）。正式上线请把 `QUICK_LOGIN_ENABLED` 改为 false
+ * （或直接删掉本段与模板里的快捷登录卡片）。
  */
 const QUICK_LOGIN_ENABLED = true
 
 interface QuickAccount {
+  /** 真实姓名。**不要**把角色名（「教研管理员」）或组织写进来 —— 按钮靠它认人。 */
   label: string
+  /** 所属组织，按钮里作为副标题显示（原来把它拼进了 `label`，改组织时必然漂）。 */
+  org: string
   username: string
   role: string
   color: string
 }
 
+/**
+ * 2026-11-18：**按真实花名册重建**（源表：信息-2026年基础工作量统计表）。
+ *
+ * 旧测试账号（张三 / 王海峰 / 孙丽…）已随数据重建下线；登录名 = 工号。
+ * 快捷位有限：3 位教研室主任全列，教师每室取 2 位代表（其余见 demo_accounts.py）。
+ */
 const QUICK_ACCOUNTS: QuickAccount[] = [
   // 管理层（按 数据范围 从大到小）
-  { label: '张明', username: 'GM', role: 'SUPER_ADMIN', color: '#c62828' },
-  { label: '李建国(计算机学院)', username: '院系管理员', role: 'COLLEGE_ADMIN', color: '#2f6fed' },
-  { label: '赵德海(电子工程学院)', username: 'DZ-ADMIN', role: 'COLLEGE_ADMIN', color: '#2f6fed' },
-  { label: '王海峰(软件)', username: '教研管理员', role: 'DEPARTMENT_ADMIN', color: '#2e9d62' },
-  { label: '孙丽(人工智能)', username: 'AI-ADMIN', role: 'DEPARTMENT_ADMIN', color: '#2e9d62' },
-  { label: '周强(通信)', username: 'TX-ADMIN', role: 'DEPARTMENT_ADMIN', color: '#2e9d62' },
-  { label: '钱伟(电子信息)', username: 'DZ-ROOM-ADMIN', role: 'DEPARTMENT_ADMIN', color: '#2e9d62' },
-  // 教师：8 位分属 4 个教研室（每个教研室 2 位）
-  { label: '张三(软件)', username: '1', role: 'TEACHER', color: '#d78b22' },
-  { label: '王小明(软件)', username: 'wangxm', role: 'TEACHER', color: '#d78b22' },
-  { label: '李晓梅(人工智能)', username: 'lixm', role: 'TEACHER', color: '#d78b22' },
-  { label: '张伟(人工智能)', username: 'zhangwei', role: 'TEACHER', color: '#d78b22' },
-  { label: '刘芳(通信)', username: 'liufang', role: 'TEACHER', color: '#d78b22' },
-  { label: '陈志强(通信)', username: 'chenzq', role: 'TEACHER', color: '#d78b22' },
-  { label: '赵敏(电子信息)', username: 'zhaomin', role: 'TEACHER', color: '#d78b22' },
-  { label: '周海燕(电子信息)', username: 'zhouhy', role: 'TEACHER', color: '#d78b22' },
+  { label: '张明', org: '校级超管', username: 'GM', role: 'SUPER_ADMIN', color: '#c62828' },
+  {
+    label: '李建国',
+    org: '院系管理员',
+    username: '院系管理员',
+    role: 'COLLEGE_ADMIN',
+    color: '#2f6fed',
+  },
+  // 教研室主任（真实花名册「说明」列 = 教研室主任）
+  {
+    label: '刘跃娟',
+    org: '计算机应用教研室',
+    username: '030546',
+    role: 'DEPARTMENT_ADMIN',
+    color: '#2e9d62',
+  },
+  {
+    label: '白雪峰',
+    org: '信息系统教研室',
+    username: '030740',
+    role: 'DEPARTMENT_ADMIN',
+    color: '#2e9d62',
+  },
+  {
+    label: '崔文娟',
+    org: '学生部门',
+    username: '004008',
+    role: 'DEPARTMENT_ADMIN',
+    color: '#2e9d62',
+  },
+  // 教师代表：每室 2 位（完整 17 人名单见 backend/scripts/demo_accounts.py）
+  { label: '赵峻', org: '计算机应用教研室', username: '079052', role: 'TEACHER', color: '#d78b22' },
+  { label: '李学沧', org: '计算机应用教研室', username: '070748', role: 'TEACHER', color: '#d78b22' },
+  { label: '韩晓乐', org: '信息系统教研室', username: '070756', role: 'TEACHER', color: '#d78b22' },
+  { label: '邢开原', org: '信息系统教研室', username: '079054', role: 'TEACHER', color: '#d78b22' },
+  { label: '毕禛', org: '学生部门', username: '079061', role: 'TEACHER', color: '#d78b22' },
+  { label: '张秀秀', org: '学生部门', username: '079053', role: 'TEACHER', color: '#d78b22' },
 ]
 const QUICK_PASSWORD = '1234567890'
 const quickLoading = ref('')
@@ -218,9 +250,10 @@ async function onSubmit(): Promise<void> {
             plain
             :loading="quickLoading === account.username"
             :style="{ borderColor: account.color, color: account.color }"
+            :title="account.username"
             @click="onQuickLogin(account)"
           >
-            {{ account.label }}（{{ account.username }}）
+            {{ account.label }}（{{ account.org }}）
           </el-button>
         </div>
         <div v-if="quickLoginOpen" class="quick-login-hint">

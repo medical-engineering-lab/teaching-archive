@@ -31,7 +31,7 @@ import { listArchiveReviewFormInstances } from '@/api/archives'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  const filePath = fileUrl.pathname.replace(/^\/+/, '')
+  const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
   return readFileSync(filePath, 'utf-8')
     .replace(/<!--[\s\S]*?-->/g, '')
     .replace(/\/\*[\s\S]*?\*\//g, '')
@@ -96,7 +96,10 @@ describe('Phase 154：审核弹窗附件区块下线 → 材料清单（FORM / F
     expect(view).toContain('@click="onPreviewReviewFile(row)"')
     expect(view).toContain('@click="onDownloadReviewFile(row)"')
     expect(view).toContain(':disabled="!row.preview_available"')
-    // 在线表格材料只给「查看填报内容」
+    // 2026-11-20：在线表格材料的填报内容**内联**在材料行下方（不再需要点一下才看得见）
+    expect(view).toContain('review-material-form')
+    expect(view).toContain('inlineFormFor(row)')
+    // 只有取不到实例（如删除材料没有当前内容）时才退回按钮
     expect(view).toContain('查看填报内容')
   })
 
@@ -180,11 +183,12 @@ describe('Phase 101 删除申请：不比对表格', () => {
 describe('Phase 154 §3.3 / Phase 155：对比入口文案按审核类型取（不再用 computed）', () => {
   const view = source('./views/TaskCenterView.vue')
 
-  it('首次归档（ARCHIVE_SUBMIT）说「查看表格材料」—— 那时根本没有原件', () => {
-    // Phase 155：文案从「查看本次提交的材料」改为「查看表格材料」，并且只在
-    // 本次提交里**真有表格材料**时才出现（纯文件材料的提交点进去必然是空的）
-    expect(view).toContain('查看表格材料')
-    expect(view).toContain('hasFormMaterial')
+  it('首次归档（ARCHIVE_SUBMIT）：内容直接内联，不再有「查看表格材料」入口', () => {
+    // 2026-11-20 用户口径「两个查看是重复的，省略查看步骤」：区块标题旁的按钮撤掉，
+    // 填报内容直接铺在材料行下面；对比弹窗只留给「归档后修改」（那时才有原件可比）。
+    expect(view).not.toContain('查看表格材料')
+    expect(view).not.toContain('hasFormMaterial')
+    expect(view).toContain('inlineFormFor(row)')
     expect(view).not.toContain('查看原件和修改件')
   })
 
@@ -224,7 +228,7 @@ describe('Phase 154：档案文件区已随审核弹窗重写删除', () => {
 
   it('弹窗不再挂载 `ArchiveFileVersions`，组件文件也已删除', () => {
     expect(view).not.toContain('ArchiveFileVersions')
-    const path = new URL('./components/ArchiveFileVersions.vue', import.meta.url).pathname
+    const path = decodeURIComponent(new URL('./components/ArchiveFileVersions.vue', import.meta.url).pathname)
     expect(existsSync(path.replace(/^\/+/, ''))).toBe(false)
   })
 })

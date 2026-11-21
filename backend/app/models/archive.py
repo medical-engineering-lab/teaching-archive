@@ -97,6 +97,12 @@ class Archive(Base, TimestampMixin, SoftDeleteMixin):
         DateTime(timezone=True), nullable=True
     )
     status: Mapped[str] = mapped_column(String(20), nullable=False, default="draft")
+    # 2026-11-17：分配状态 —— 与「归哪个组织」解耦的独立字段（migration 0066）。
+    #   unassigned = 院系级公共池（院系保存、尚未下发给任何教研室），教研室主任可见并可认领；
+    #   assigned   = 已归属某个教研室（历史数据默认值）。
+    assign_status: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="assigned", server_default=text("'assigned'")
+    )
     # ARCHIVE_SUBMIT=initial archive submission; ARCHIVE_EDIT=resubmit after edit.
     review_kind: Mapped[str | None] = mapped_column(String(30), nullable=True)
     # Phase 47：项目档案模式（三态）。维护档案该列无业务意义，取默认值。
@@ -164,6 +170,11 @@ class Archive(Base, TimestampMixin, SoftDeleteMixin):
             # 「未归档」是派生口径（draft+submitted+rejected），不是状态
             "status IN ('draft','submitted','rejected','archived','void')",
             name="ck_archive_status"
+        ),
+        CheckConstraint(
+            # 2026-11-17：分配状态（migration 0066）—— unassigned = 院系级公共池待认领
+            "assign_status IN ('unassigned','assigned')",
+            name="ck_archive_assign_status",
         ),
         CheckConstraint(
             # 项目档案必须挂项目（否则无协作人可审）；维护档案/历史档案允许无项目。

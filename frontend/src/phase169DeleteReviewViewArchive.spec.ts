@@ -28,7 +28,12 @@ import { describe, expect, it } from 'vitest'
 
 function source(rel: string): string {
   const fileUrl = new URL(rel, import.meta.url)
-  return readFileSync(fileUrl.pathname.replace(/^\/+/, ''), 'utf-8')
+  // 2026-11-17：`TaskCenterView.vue` 在本机是 CRLF 检出，`fnBody` 靠 `\n}\n` 找
+  // 顶格右括号 —— 统一归一成 LF，否则切片会一路吃到文件末尾（断言随之假失败）。
+  return readFileSync(decodeURIComponent(fileUrl.pathname).replace(/^\/+/, ''), 'utf-8').replace(
+    /\r\n/g,
+    '\n',
+  )
 }
 
 /** 去掉注释（避免「只写在注释里」被当成实现 —— 本函数的注释里就写了反面例子）。 */

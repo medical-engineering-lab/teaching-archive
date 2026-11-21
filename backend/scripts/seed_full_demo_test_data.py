@@ -77,7 +77,7 @@ DEMO_ORGS: tuple[SeedOrg, ...] = (
     SeedOrg("DEMO-COL-ART", "艺术设计学院", "DEMO-ROOM-VISUAL", "视觉传达教研室"),
     SeedOrg("DEMO-COL-ART", "艺术设计学院", "DEMO-ROOM-ENV", "环境设计教研室"),
     # 现有四个测试账号所属组织：教师 `1` / 教研管理员 / 院系管理员 / admin。
-    SeedOrg("C-JX", "计算机学院", "R-JX-RJ", "软件教研室", True),
+    SeedOrg("C-JX", "计算机学院", "R-JX-RJ", "计算机应用教研室", True),
 )
 
 

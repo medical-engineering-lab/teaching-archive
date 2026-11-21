@@ -76,6 +76,95 @@ class ArchiveUpdate(BaseModel):
         return cleaned
 
 
+class ArchiveAssignRequest(BaseModel):
+    """Phase 226（2026-11-19 用户口径）：「档案逐项分配」—— 只换负责人。
+
+    与 `ArchiveUpdate` 刻意分开：分配是**日常管理动作**（教研室主任务必频繁用），
+    不该走元数据编辑那条路 —— 那条路对已归档档案会打上 `review_kind=EDIT`
+    （语义变成「档案被修改」），把一次换人污染成一次内容修改。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    responsible_user_id: int = Field(ge=1, description="新负责人（须属于该档案所在教研室）")
+
+
+class ArchiveBatchAssignRequest(BaseModel):
+    """Phase 227（2026-11-19 用户口径）：「勾选多条 → 一次性分给同一位老师」。
+
+    与逐条分配同一个执行体（`archive_service.reassign_responsible` 的内核），
+    只是把「一次一条」换成「一次一批」。**上限 100**：与列表单页上限一致，
+    再多就该走「按栏目批量下发」，不是在后端堆长事务。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    archive_ids: list[int] = Field(
+        min_length=1,
+        max_length=100,
+        description="要分配的档案 id（重复值会被去重，顺序保留）",
+    )
+    responsible_user_id: int = Field(ge=1, description="新负责人（须属于各档案所在教研室）")
+
+
+class ArchiveBatchAssignFailure(BaseModel):
+    """逐条失败原因 —— 批量不是全成功就是全失败，让用户知道哪几条为什么没分出去。"""
+
+    archive_id: int
+    name: str | None = None
+    reason: str
+    code: int | None = None
+
+
+class ArchiveBatchAssignResult(BaseModel):
+    """批量分配结果：成功 / 跳过（本来就是这个人）/ 失败分开报。"""
+
+    total: int = 0
+    assigned: list[int] = []
+    skipped: list[int] = []
+    failed: list[ArchiveBatchAssignFailure] = []
+
+
+class AnnualTaskTarget(BaseModel):
+    """一个发布目标（某教研室 / 院系节点本身）的盘点与结果。"""
+
+    department_id: int
+    department_name: str | None = None
+    # `department_id == college_id` ⇒ 院系自己那套（负责人是院系管理员）
+    is_college: bool = False
+    total: int = 0
+    existing: int = 0
+    missing: int = 0
+    # 仅发布结果填：本次新建 / 已存在而跳过
+    created: int = 0
+    skipped: int = 0
+
+
+class AnnualTaskPreview(BaseModel):
+    """Phase 226：发布学年档案任务前的**只读**盘点（逐目标 + 合计）。
+
+    `total` = 各目标「可挂档案的末级栏目数」之和（单目标当前 81）；
+    `existing` = 已有档案的栏目数；`missing` = 本次会新建的份数（幂等：只补缺口）。
+    """
+
+    year: int
+    targets: list[AnnualTaskTarget] = []
+    total: int = 0
+    existing: int = 0
+    missing: int = 0
+
+
+class AnnualTaskPublishResult(BaseModel):
+    """Phase 226：发布结果。`created` 为本次新建份数，`skipped` 为已存在而跳过的份数。"""
+
+    year: int
+    targets: list[AnnualTaskTarget] = []
+    total: int = 0
+    created: int = 0
+    skipped: int = 0
+    archive_ids: list[int] = []
+
+
 class ArchiveAmendRequest(BaseModel):
     """归档档案「修改申请」（Phase 37）：教研室管理员发起，学院审核。
 
@@ -178,6 +267,11 @@ class ArchiveRead(BaseModel):
     archive_type: str | None = None
     category_id: int
     category_name: str | None = None
+    # 2026-11-19（Phase 222）：栏目编码（`T02`）。前端用它拼
+    # `GET /archive-categories/{code}/template` 下载该条目的 word 空白表模板。
+    category_code: str | None = None
+    # 该条目有没有 word 空白表模板（磁盘上有文件才为 True；T39 教学任务书没有）。
+    has_template: bool = False
     college_id: int
     college_name: str | None = None
     department_id: int
@@ -189,6 +283,9 @@ class ArchiveRead(BaseModel):
     uploader_id: int
     uploader_name: str | None = None
     uploader_role: str | None = None
+    # 2026-11-17：分配状态 —— `unassigned` = 院系级公共池（尚未下发教研室），
+    # 列表状态列显示「未分配」，本院教研室主任可认领到本室（`POST /archives/{id}/claim`）。
+    assign_status: str = "assigned"
     # 2026-10-05：实际提交人（审核链申请人）。项目档案由负责人提交时 ≠ 上传人（建档人），
     # 「待我审核」列表的「提交人」必须用这一组字段。
     submitter_id: int | None = None
@@ -278,6 +375,16 @@ class ArchiveDetail(ArchiveRead):
     # Phase 91b 6（乙）：不能确认时的原因（前端据此 disabled + tooltip）
     confirm_blocked_reason: str | None = None
     can_delete_version: bool = False
+    # 2026-11-17：**重新打开**（已归档 → 草稿）能力位 —— 前端据它显隐详情抽屉的「重新打开」。
+    # 判定与服务层 `archive_service.reopen_archive()` 闸门**同源**（`can_reopen_archive`）：
+    # 已归档 ∧ 不在「修改中」∧ 未删除 ∧（超管，或持 `archive:reopen` 且落在默认数据范围）。
+    # `reopen_blocked_reason` 只在「状态不允许」时下发（前端 disabled + tooltip）。
+    can_reopen: bool = False
+    reopen_blocked_reason: str | None = None
+    # 2026-11-17：「认领到本室」能力位 —— 教研室主任把**院系级未分配**档案拉到本室。
+    # 与服务层 `can_claim_archive()` 同源；`claim_blocked_reason` 给出不可认领的原因。
+    can_claim: bool = False
+    claim_blocked_reason: str | None = None
     # Phase 99 §5：**版本**删除裁决**下发位**（`direct` / `review` / `deny`）—— 前端只读本字段，
     # 禁止自拼角色 / 权限码规则；「归档文件」页签删除按钮的渲染与确认文案都由它决定。
     # 档案级取值 = `archive_entry_service.version_delete_mode(principal, archive)`，
@@ -422,6 +529,7 @@ class ArchiveBatchPurgeResult(BaseModel):
     purged: int
     archive_ids: list[int] = Field(default_factory=list)
 
+
 class ArchiveRevokeRequest(BaseModel):
     """撤销档案：必须填写原因。"""
 
@@ -435,6 +543,21 @@ class ArchiveRevokeRequest(BaseModel):
         if not cleaned:
             raise ValueError("撤销原因不能为空")
         return cleaned
+
+
+class ArchiveReopenRequest(BaseModel):
+    """重新打开已归档档案：原因可选，写进操作日志便于追溯。"""
+
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None, max_length=500)
+
+    @field_validator("reason")
+    @classmethod
+    def _strip_reason_optional(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        cleaned = value.strip()
+        return cleaned or None
 
 
 class ArchiveRevokeResult(BaseModel):
@@ -537,3 +660,10 @@ class ResponsibilityResult(BaseModel):
     year: int | None = None
     rows: list[ResponsibilityRow] = Field(default_factory=list)
     total: int = 0
+
+
+class ArchiveRemindRequest(BaseModel):
+    """催办当期档案（Phase 233）：只给档案 id，谁是负责人由服务端定。"""
+
+    archive_ids: list[int] = Field(default_factory=list, description="要催办的档案 id（≤500）")
+    note: str | None = Field(default=None, max_length=200, description="附加说明（可选）")

@@ -51,7 +51,11 @@ def test_roman_suffix_available_for_repeat_projects() -> None:
     assert code._ROMAN[0] == "I"
     assert code._ROMAN[1] == "II"
     assert code._ROMAN[2] == "III"
-    assert code.MAX_SUFFIX_TRIES == 20
+    # 2026-11-18：20 → 40。院系级台账单负责人要覆盖 81 个叶栏目，其中 S4 主题独占 26 个，
+    # 同一「人 × 主题 × 学年」前缀需要 26 个槽位（详见 archive_code_service.MAX_SUFFIX_TRIES 注释）。
+    assert code.MAX_SUFFIX_TRIES == 40
+    assert len(code._ROMAN) >= code.MAX_SUFFIX_TRIES
+    assert code._ROMAN[code.MAX_SUFFIX_TRIES - 1] == "XL"
 
 
 # --------------------------------------------------------------------------- #
