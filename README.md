@@ -49,15 +49,23 @@ docker-compose.prod.yml 生产编排
 ```bash
 # 1. 准备环境变量（必须显式修改标了「必改」的项）
 cp .env.example .env
-#   POSTGRES_PASSWORD / JWT_SECRET / INITIAL_ADMIN_USERNAME / INITIAL_ADMIN_PASSWORD / CORS_ORIGINS
+#   POSTGRES_PASSWORD / JWT_SECRET(>=32 位随机串) / INITIAL_ADMIN_PASSWORD
+#   CORS_ORIGINS（浏览器实际访问地址，须与实际端口一致）
+#   COOKIE_SECURE=True（HTTPS）或 ALLOW_INSECURE_HTTP=true（内网明文 HTTP，二选一否则后端无法启动）
 
-# 2. 构建并启动全部服务（postgres/redis/backend/worker/beat/frontend/nginx）
+# 2. 构建前端 dist（dist/ 不入库，frontend/Dockerfile 直接 COPY dist，因此必须先构建；需 Node.js 22）
+cd frontend && npm install && npm run build && cd ..
+
+# 3. 构建并启动全部服务（postgres/redis/backend/worker/beat/frontend/nginx）
 docker compose -f docker-compose.prod.yml up -d --build
 
-# 3. 数据库迁移与幂等初始化（72 权限 / 5 角色 / 22 配置 / 学年 / 初始管理员）
+# 4. 应用数据库迁移（70 个 Alembic 迁移，建表；init_db.py 不建表，不可跳过）
+docker compose -f docker-compose.prod.yml exec backend alembic upgrade head
+
+# 5. 幂等初始化（72 权限 / 5 角色 / 22 配置 / 学年 / 初始管理员）
 docker compose -f docker-compose.prod.yml exec backend python scripts/init_db.py
 
-# 4. 验收
+# 6. 验收
 #    - /health 返回 alive
 #    - /api/v1/system/health 返回 db/redis/storage 状态
 #    - 登录初始管理员（must_change_password=true，首登强制改密）
@@ -70,7 +78,7 @@ docker compose -f docker-compose.prod.yml exec backend python scripts/init_db.py
 
 | 服务 | 镜像 | 职责 |
 |---|---|---|
-| backend | `backend/Dockerfile` target=api | FastAPI API |
+| backend | `backend/Dockerfile` target=worker（覆盖 CMD 为 API，含 LibreOffice） | FastAPI API |
 | worker | 同镜像 target=worker（+LibreOffice+中文字体） | Celery 转换队列 |
 | beat | 同 worker 镜像 | 周期任务：兜底投递/超时回收/孤儿清理 |
 | frontend | `frontend/Dockerfile`（node build → nginx 托管 dist） | 静态 SPA |
