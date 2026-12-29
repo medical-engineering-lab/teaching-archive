@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Lock, User } from '@element-plus/icons-vue'
+import { ArrowLeft, ArrowRight, DocumentChecked, Lock, OfficeBuilding, Reading, School, Setting, User } from '@element-plus/icons-vue'
 import { computed, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import type { AxiosError } from 'axios'
@@ -10,6 +10,21 @@ import { messageForCode } from '@/utils/error-message'
 import type { ApiEnvelope } from '@/api/types'
 import { notifyError } from '@/utils/notify'
 
+/**
+ * 登录页（Phase 348 重新设计，2026-12-09 用户口径「登录页面重新设计一个现在的太普通了」）。
+ *
+ * ```text
+ * 两种状态同一个页面，靠路由 meta.portalRole 区分：
+ *   /login              → 选择入口（五个角色卡片）
+ *   /login/<role>       → 该角色表单（账号 + 密码）
+ * 为什么不用下拉选角色：卡片能带「这个角色能做什么」的一句话说明，
+ *   也能顺手用颜色/图标区分五类账号；下拉只有一个名字，选错了没人知道自己选错。
+ *
+ * ⚠️ `onSubmit` 会校验「账号角色必须包含当前入口的 portalRole」——
+ *   新增角色时**必须同时**在 PORTALS 与 router 里加 `/login/<x>`，否则该角色无路可进。
+ * ```
+ */
+
 const authStore = useAuthStore()
 const router = useRouter()
 const route = useRoute()
@@ -19,137 +34,72 @@ const submitting = ref(false)
 
 interface PortalInfo {
   title: string
+  /** 卡片副标题：这个角色能看到/能做什么 */
   subtitle: string
   color: string
+  /** 卡片图标底色（比 color 更淡，避免整块高饱和） */
+  tint: string
+  icon: unknown
   path: string
 }
 
+/**
+ * 入口顺序＝**实际使用频率降序**（2026-12-09 用户口径）：
+ * 「学院管理员放最前面，超级管理员放最后面」——学院管理员是日常使用者，
+ * 超管只在系统维护时进；教师与教研室按「谁填报 → 谁审核」的链序排在中间。
+ * ⚠️ 这个对象用 `Object.values()` 直接渲染，**改动顺序就等于改页面顺序**，不需要另配数组。
+ */
 const PORTALS: Record<string, PortalInfo> = {
-  SUPER_ADMIN: {
-    title: '超级管理员登录',
-    subtitle: '全校权限 · 系统安全兜底',
-    color: '#c62828',
-    path: '/login/super',
-  },
   COLLEGE_ADMIN: {
     title: '学院管理员登录',
     subtitle: '本学院教学档案管理',
     color: '#2f6fed',
+    tint: 'rgba(47, 111, 237, 0.1)',
+    icon: School,
     path: '/login/college',
+  },
+  ARCHIVE_INSPECTOR: {
+    title: '档案检查登录',
+    subtitle: '院系 / 教研室档案打分与统计',
+    color: '#7b5cd6',
+    tint: 'rgba(123, 92, 214, 0.1)',
+    icon: DocumentChecked,
+    path: '/login/inspector',
   },
   DEPARTMENT_ADMIN: {
     title: '教研室管理员登录',
     subtitle: '本教研室任务与档案审核',
     color: '#2e9d62',
+    tint: 'rgba(46, 157, 98, 0.1)',
+    icon: OfficeBuilding,
     path: '/login/department',
   },
   TEACHER: {
     title: '教师登录',
-    subtitle: '我的任务 · 我的档案 · 在线填报',
+    // 卡片只有半栏宽（约 180px），三个词会被挤成两行 —— 压成两个
+    subtitle: '我的档案 · 在线填报',
     color: '#d78b22',
+    tint: 'rgba(215, 139, 34, 0.12)',
+    icon: Reading,
     path: '/login/teacher',
   },
+  SUPER_ADMIN: {
+    title: '超级管理员登录',
+    subtitle: '全校权限 · 系统安全兜底',
+    color: '#c62828',
+    tint: 'rgba(198, 40, 40, 0.1)',
+    icon: Setting,
+    path: '/login/super',
+  },
 }
+
+const portalList = Object.values(PORTALS)
 
 const portalRole = computed(() => {
   const role = route.meta.portalRole
   return typeof role === 'string' ? role : ''
 })
 const portalInfo = computed(() => (portalRole.value ? PORTALS[portalRole.value] : null))
-
-/**
- * 测试快捷登录（联调用）。
- *
- * 2026-10-01：按需求提供测试账号一键登录；2026-10-22 扩为管理账号 + 本系教师。
- * 2026-11-18：换成《信息-2026年基础工作量统计表》**真实花名册**（2 系统账号 +
- * 3 位教研室主任 + 每室 2 位教师代表；完整 17 人名单见 backend/scripts/demo_accounts.py，
- * 登录名 = 工号）。正式上线请把 `QUICK_LOGIN_ENABLED` 改为 false
- * （或直接删掉本段与模板里的快捷登录卡片）。
- */
-const QUICK_LOGIN_ENABLED = true
-
-interface QuickAccount {
-  /** 真实姓名。**不要**把角色名（「教研管理员」）或组织写进来 —— 按钮靠它认人。 */
-  label: string
-  /** 所属组织，按钮里作为副标题显示（原来把它拼进了 `label`，改组织时必然漂）。 */
-  org: string
-  username: string
-  role: string
-  color: string
-}
-
-/**
- * 2026-11-18：**按真实花名册重建**（源表：信息-2026年基础工作量统计表）。
- *
- * 旧测试账号（张三 / 王海峰 / 孙丽…）已随数据重建下线；登录名 = 工号。
- * 快捷位有限：3 位教研室主任全列，教师每室取 2 位代表（其余见 demo_accounts.py）。
- */
-const QUICK_ACCOUNTS: QuickAccount[] = [
-  // 管理层（按 数据范围 从大到小）
-  { label: '张明', org: '校级超管', username: 'GM', role: 'SUPER_ADMIN', color: '#c62828' },
-  {
-    label: '李建国',
-    org: '院系管理员',
-    username: '院系管理员',
-    role: 'COLLEGE_ADMIN',
-    color: '#2f6fed',
-  },
-  // 教研室主任（真实花名册「说明」列 = 教研室主任）
-  {
-    label: '刘跃娟',
-    org: '计算机应用教研室',
-    username: '030546',
-    role: 'DEPARTMENT_ADMIN',
-    color: '#2e9d62',
-  },
-  {
-    label: '白雪峰',
-    org: '信息系统教研室',
-    username: '030740',
-    role: 'DEPARTMENT_ADMIN',
-    color: '#2e9d62',
-  },
-  {
-    label: '崔文娟',
-    org: '学生部门',
-    username: '004008',
-    role: 'DEPARTMENT_ADMIN',
-    color: '#2e9d62',
-  },
-  // 教师代表：每室 2 位（完整 17 人名单见 backend/scripts/demo_accounts.py）
-  { label: '赵峻', org: '计算机应用教研室', username: '079052', role: 'TEACHER', color: '#d78b22' },
-  { label: '李学沧', org: '计算机应用教研室', username: '070748', role: 'TEACHER', color: '#d78b22' },
-  { label: '韩晓乐', org: '信息系统教研室', username: '070756', role: 'TEACHER', color: '#d78b22' },
-  { label: '邢开原', org: '信息系统教研室', username: '079054', role: 'TEACHER', color: '#d78b22' },
-  { label: '毕禛', org: '学生部门', username: '079061', role: 'TEACHER', color: '#d78b22' },
-  { label: '张秀秀', org: '学生部门', username: '079053', role: 'TEACHER', color: '#d78b22' },
-]
-const QUICK_PASSWORD = '1234567890'
-const quickLoading = ref('')
-/** 默认折叠：避免把「测试快捷登录」误当成正式登录按钮（尤其第一个是超管 GM）。 */
-const quickLoginOpen = ref(false)
-
-async function onQuickLogin(account: QuickAccount): Promise<void> {
-  quickLoading.value = account.username
-  try {
-    await authStore.login({ username: account.username, password: QUICK_PASSWORD })
-    if (!authStore.roles.includes(account.role)) {
-      await authStore.logout()
-      notifyError(`账号 ${account.username} 的角色与「${account.label}」入口不匹配`, {
-        force: true,
-      })
-      return
-    }
-    const redirect = typeof route.query.redirect === 'string' ? route.query.redirect : '/'
-    await router.replace(landingAfterLogin(authStore.roles, redirect))
-  } catch (err) {
-    const envelope = (err as AxiosError<ApiEnvelope<unknown>>).response?.data
-    // 登录失败必须每次都提示（连点两次不能静默）—— 见 utils/notify.ts 的 force
-    notifyError(messageForCode(envelope?.code ?? 0, envelope?.message), { force: true })
-  } finally {
-    quickLoading.value = ''
-  }
-}
 
 async function onSubmit(): Promise<void> {
   if (!portalRole.value) {
@@ -181,14 +131,61 @@ async function onSubmit(): Promise<void> {
 </script>
 
 <template>
-  <div>
-    <template v-if="portalRole && portalInfo">
-      <h2 class="login-title" :style="{ color: portalInfo.color }">{{ portalInfo.title }}</h2>
-      <p class="login-subtitle">{{ portalInfo.subtitle }}</p>
-      <el-form :model="form" @submit.prevent="onSubmit">
+  <div class="login">
+    <!-- ① 选择入口 -->
+    <template v-if="!portalRole || !portalInfo">
+      <header class="login-head">
+        <h2 class="login-title">选择登录入口</h2>
+        <p class="login-subtitle">请选择对应角色入口登录</p>
+      </header>
+
+      <div class="portal-grid">
+        <button
+          v-for="portal in portalList"
+          :key="portal.path"
+          type="button"
+          class="portal-card"
+          :style="{ '--accent': portal.color, '--tint': portal.tint }"
+          @click="router.push(portal.path)"
+        >
+          <span class="portal-icon">
+            <el-icon :size="18"><component :is="portal.icon" /></el-icon>
+          </span>
+          <span class="portal-text">
+            <strong>{{ portal.title }}</strong>
+            <small>{{ portal.subtitle }}</small>
+          </span>
+          <el-icon class="portal-arrow" :size="14"><ArrowRight /></el-icon>
+        </button>
+      </div>
+
+      <p class="login-foot">遇到账号问题请联系学院管理员或系统管理员</p>
+    </template>
+
+    <!-- ② 该角色的账号表单 -->
+    <template v-else>
+      <button type="button" class="back-link" @click="router.push('/login')">
+        <el-icon :size="12"><ArrowLeft /></el-icon>
+        <span>返回选择角色</span>
+      </button>
+
+      <header class="login-head login-head-form">
+        <span class="form-icon" :style="{ background: portalInfo.tint, color: portalInfo.color }">
+          <el-icon :size="20"><component :is="portalInfo.icon" /></el-icon>
+        </span>
+        <div>
+          <h2 class="login-title login-title-sm" :style="{ color: portalInfo.color }">
+            {{ portalInfo.title }}
+          </h2>
+          <p class="login-subtitle login-subtitle-left">{{ portalInfo.subtitle }}</p>
+        </div>
+      </header>
+
+      <el-form :model="form" class="login-form" @submit.prevent="onSubmit">
         <el-form-item>
           <el-input
             v-model="form.username"
+            size="large"
             :prefix-icon="User"
             placeholder="用户名"
             autocomplete="username"
@@ -197,6 +194,7 @@ async function onSubmit(): Promise<void> {
         <el-form-item>
           <el-input
             v-model="form.password"
+            size="large"
             type="password"
             show-password
             :prefix-icon="Lock"
@@ -207,6 +205,7 @@ async function onSubmit(): Promise<void> {
         </el-form-item>
         <el-button
           type="primary"
+          size="large"
           class="login-button"
           :loading="submitting"
           :style="{ backgroundColor: portalInfo.color, borderColor: portalInfo.color }"
@@ -215,128 +214,180 @@ async function onSubmit(): Promise<void> {
           登录
         </el-button>
       </el-form>
-      <div class="back-link">
-        <el-button link type="primary" @click="router.push('/login')">返回选择角色</el-button>
-      </div>
-    </template>
-
-    <template v-else>
-      <h2 class="login-title">选择登录入口</h2>
-      <p class="login-subtitle">请选择对应角色入口登录</p>
-      <div class="portal-grid">
-        <button
-          v-for="portal in PORTALS"
-          :key="portal.path"
-          class="portal-card"
-          :style="{ borderColor: portal.color, color: portal.color }"
-          @click="router.push(portal.path)"
-        >
-          <strong>{{ portal.title }}</strong>
-          <span>{{ portal.subtitle }}</span>
-        </button>
-      </div>
-
-      <div v-if="QUICK_LOGIN_ENABLED" class="quick-login">
-        <div class="quick-login-title">
-          <el-button link size="small" type="info" @click="quickLoginOpen = !quickLoginOpen">
-            测试账号（联调专用）{{ quickLoginOpen ? '▲' : '▼' }}
-          </el-button>
-        </div>
-        <div v-if="quickLoginOpen" class="quick-login-grid">
-          <el-button
-            v-for="account in QUICK_ACCOUNTS"
-            :key="account.username"
-            size="small"
-            plain
-            :loading="quickLoading === account.username"
-            :style="{ borderColor: account.color, color: account.color }"
-            :title="account.username"
-            @click="onQuickLogin(account)"
-          >
-            {{ account.label }}（{{ account.org }}）
-          </el-button>
-        </div>
-        <div v-if="quickLoginOpen" class="quick-login-hint">
-          密码统一 1234567890；点按钮会直接以该账号进入系统（正式上线请在 LoginView 里关闭
-          QUICK_LOGIN_ENABLED）。
-        </div>
-      </div>
     </template>
   </div>
 </template>
 
 <style scoped>
-.login-title {
-  margin: 0 0 24px;
-  font-size: 20px;
-  text-align: center;
-}
-
-.login-subtitle {
-  margin: -14px 0 20px;
-  text-align: center;
-  color: #909399;
-  font-size: 13px;
-}
-
-.quick-login {
-  margin-top: 22px;
-  padding-top: 14px;
-  border-top: 1px dashed var(--el-border-color);
-}
-
-.quick-login-title {
-  margin-bottom: 10px;
-  font-size: 13px;
-  color: #909399;
-  text-align: center;
-}
-
-.quick-login-grid {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  justify-content: center;
-}
-
-.quick-login-hint {
-  margin-top: 10px;
-  font-size: 12px;
-  color: #c0c4cc;
-  text-align: center;
-}
-
-.login-button {
+.login {
   width: 100%;
 }
 
-.back-link {
-  margin-top: 12px;
-  text-align: center;
+/* ---- 标题区 ---- */
+.login-head {
+  margin-bottom: 22px;
 }
 
+.login-title {
+  margin: 0;
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: 0.5px;
+  color: #1f2d3d;
+}
+
+.login-subtitle {
+  margin: 8px 0 0;
+  font-size: 13px;
+  color: #8a94a6;
+}
+
+.login-head-form {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 24px;
+}
+
+.form-icon {
+  width: 42px;
+  height: 42px;
+  flex: none;
+  border-radius: 12px;
+  display: grid;
+  place-items: center;
+}
+
+.login-title-sm {
+  font-size: 18px;
+}
+
+.login-subtitle-left {
+  margin: 4px 0 0;
+  text-align: left;
+}
+
+/* ---- 角色卡片 ---- */
 .portal-grid {
   display: grid;
   grid-template-columns: 1fr 1fr;
-  gap: 10px;
-  margin-top: 18px;
+  gap: 12px;
+}
+
+/* 5 张卡在 2 列里会空出右下角 —— 让最后一张（教师）占满整行，
+   比留一个空格子整齐；卡片内部仍是「图标 + 文字 + 箭头」那套结构。 */
+.portal-card:last-child {
+  grid-column: 1 / -1;
 }
 
 .portal-card {
   display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 4px;
-  padding: 14px;
-  background: #fff;
-  border: 1px solid;
-  border-radius: 8px;
-  cursor: pointer;
+  align-items: center;
+  gap: 12px;
+  padding: 15px 16px;
   text-align: left;
+  background: #fff;
+  border: 1px solid #e6eaf2;
+  border-radius: 12px;
+  cursor: pointer;
+  transition:
+    transform 0.16s ease,
+    box-shadow 0.16s ease,
+    border-color 0.16s ease;
 }
 
-.portal-card span {
-  color: #909399;
+.portal-card:hover {
+  transform: translateY(-2px);
+  border-color: var(--accent);
+  box-shadow: 0 10px 24px rgba(31, 45, 61, 0.1);
+}
+
+.portal-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.portal-icon {
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border-radius: 10px;
+  display: grid;
+  place-items: center;
+  background: var(--tint);
+  color: var(--accent);
+}
+
+.portal-text {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.portal-text strong {
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--accent);
+  white-space: nowrap;
+}
+
+.portal-text small {
+  font-size: 11.5px;
+  line-height: 1.45;
+  color: #8a94a6;
+}
+
+.portal-arrow {
+  margin-left: auto;
+  color: #c3cad8;
+  transition: transform 0.16s ease, color 0.16s ease;
+}
+
+.portal-card:hover .portal-arrow {
+  color: var(--accent);
+  transform: translateX(2px);
+}
+
+.login-foot {
+  margin: 22px 0 0;
+  font-size: 11.5px;
+  text-align: center;
+  color: #a6afbf;
+}
+
+/* ---- 表单 ---- */
+.back-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-bottom: 16px;
+  padding: 0;
+  border: none;
+  background: none;
   font-size: 12px;
+  color: #8a94a6;
+  cursor: pointer;
+  transition: color 0.16s ease;
+}
+
+.back-link:hover {
+  color: #2f6fed;
+}
+
+.login-form :deep(.el-form-item) {
+  margin-bottom: 16px;
+}
+
+.login-button {
+  width: 100%;
+  margin-top: 4px;
+  letter-spacing: 2px;
+}
+
+@media (max-width: 900px) {
+  .portal-grid {
+    grid-template-columns: 1fr;
+  }
 }
 </style>

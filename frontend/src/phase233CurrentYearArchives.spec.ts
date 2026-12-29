@@ -76,10 +76,14 @@ describe('当期档案：催办（Phase 233）', () => {
     expect(slice(PANEL, 'const canRemind', 120)).toContain("hasPermission('task:manage')")
   })
 
-  it('三个粒度都在：逐条 / 按教研室 / 全量', () => {
-    expect(PANEL).toContain('@click="remindRow(row)"')
-    expect(PANEL).toContain('@click.stop="remindGroup(group)"')
-    expect(PANEL).toContain('remindableRows.map((row) => row.id)')
+  it('催办只剩**顶部全量**一个入口（2026-12-01 用户裁决推翻原来的三粒度）', () => {
+    expect(PANEL).toContain('@click="remindAll"')
+    expect(PANEL).toContain(':loading="remindingAll"')
+    // 分组标题与行内的「催办」都已下线
+    expect(PANEL).not.toContain('remindRow')
+    expect(PANEL).not.toContain('remindGroup')
+    expect(PANEL).not.toContain('groupRemindableCount')
+    expect(PANEL).not.toContain('isReminding')
   })
 })
 
@@ -95,9 +99,13 @@ describe('当期档案：进展口径', () => {
     expect(body).toContain('bucket.archived + bucket.submitted + bucket.draft')
   })
 
-  it('按教研室分组，未完成的排前面、100% 的组默认收起', () => {
+  it('按教研室分组，未完成的排前面；**默认全部收起**（2026-12-03 用户口径）', () => {
     expect(PANEL).toContain('department_name')
     expect(slice(PANEL, 'const groups = computed', 700)).toContain('pendingOf(b) - pendingOf(a)')
-    expect(slice(PANEL, 'watch(groups', 260)).toContain('pendingOf(group) === 0')
+    // 改前是「有未完成的展开、100% 的收起」；现在反过来：只存展开的 key，初始为空 = 全收起
+    expect(PANEL).toContain('const expandedKeys = ref<string[]>([])')
+    expect(slice(PANEL, 'function isExpanded', 120)).toContain('expandedKeys.value.includes(group.key)')
+    // 那条"按完成率自动折"的 watch 已删除（默认全收起后它会把用户展开的组又收回去）
+    expect(PANEL).not.toContain('watch(groups')
   })
 })

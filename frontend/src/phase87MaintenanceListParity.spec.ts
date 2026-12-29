@@ -21,9 +21,9 @@ describe('Phase 87 §2.1 立项人列 · 去「要求」列（三端）', () => 
   it('教师端 TeacherArchiveTabs：有「立项人」、无「要求」', () => {
     const raw = source('./components/TeacherArchiveTabs.vue')
     // Phase 152：宽表 → 统一卡片行，「立项人」列改为卡片第二行的 meta 项
-    expect(raw).toContain('立项人：{{ row.item.initiator_name }}')
-    expect(raw).toContain('row.item.initiator_name')
-    expect(raw).toContain('<RoleTag :role="row.item.initiator_role" />')
+    // Phase 244：四页签合并后行类型换成 MyArchiveRow，字段仍是 initiatorName/initiatorRole
+    expect(raw).toContain('立项人：{{ row.initiatorName }}')
+    expect(raw).toContain(':role="row.initiatorRole"')
     expect(raw).not.toContain('label="要求"')
     expect(raw).not.toContain('选填')
   })
@@ -76,7 +76,7 @@ describe('Phase 87 §2.2 操作列归位（学院 / 教研）', () => {
 describe('Phase 87 §2.3 「材料/提交记录」→ 唯一那份档案详情抽屉', () => {
   it('教师端走 emit(open-archive-tab, id, content)（父级 ArchivesView 打开抽屉）', () => {
     const raw = source('./components/TeacherArchiveTabs.vue')
-    expect(raw).toContain("emit('open-archive-tab', archiveId, 'content')")
+    expect(raw).toContain("emit('open-archive-tab', row.archiveId, 'content')")
   })
 
   it('学院 / 教研端复用**同一份** ArchiveDetailDrawer（不复制 UI/逻辑）', () => {
@@ -143,8 +143,8 @@ describe('Phase 87 §2.5 孤儿维护项按需补建（幂等）', () => {
 
   it('教师端孤儿行：先补建再进详情（不再只提示「尚未生成」）', () => {
     const raw = source('./components/TeacherArchiveTabs.vue')
-    expect(raw).toContain('await ensureArchiveForItem(view.item.id)')
-    expect(raw).toContain('if (archiveId === null)')
+    expect(raw).toContain('await ensureArchiveForItem(row.itemId)')
+    expect(raw).toContain('if (row.archiveId !== null)')
   })
 
   it('学院 / 教研端孤儿行：有材料才补建，无材料坏配置不展示', () => {

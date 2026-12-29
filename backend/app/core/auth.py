@@ -16,6 +16,7 @@ from app.core.config import get_settings
 from app.core.database import get_session
 from app.core.errors import BusinessError, ErrorCode, forbidden, unauthorized
 from app.core.security import CSRF_COOKIE, REFRESH_COOKIE, decode_access_token, verify_csrf_token
+from app.core.session_store import require_session
 from app.models.enums import DataScope
 from app.repositories.identity_repository import load_principal as _load_principal
 
@@ -88,6 +89,8 @@ def widen_data_scope(scopes: list[DataScope]) -> DataScope:
 ROLE_SCOPE_CAP: dict[str, DataScope] = {
     "SUPER_ADMIN": DataScope.ALL,
     "COLLEGE_ADMIN": DataScope.COLLEGE,
+    # Phase 346：档案检查要看全院的院系档案 + 各教研室档案 → COLLEGE
+    "ARCHIVE_INSPECTOR": DataScope.COLLEGE,
     "DEPARTMENT_ADMIN": DataScope.DEPARTMENT,
     # 2026-09-30 定案：最低权限（教师）只能看到自己的 —— 档案/任务/统计/组织一律 SELF。
     "TEACHER": DataScope.SELF,
@@ -201,6 +204,7 @@ async def get_current_principal(
         raise unauthorized("缺少访问令牌")
     raw = header[len("Bearer ") :].strip()
     payload = decode_access_token(raw)
+    await require_session(payload.sub, payload.session_id)
     principal = await _load_principal(session, payload.sub, payload.password_version)
     return principal
 
@@ -220,6 +224,7 @@ async def get_optional_principal(
     try:
         raw = header[len("Bearer ") :].strip()
         payload = decode_access_token(raw)
+        await require_session(payload.sub, payload.session_id)
         return await _load_principal(session, payload.sub, payload.password_version)
     except BusinessError:
         return None

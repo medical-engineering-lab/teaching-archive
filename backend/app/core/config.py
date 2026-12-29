@@ -55,6 +55,15 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE: int = Field(default=1800, ge=60)
     REFRESH_TOKEN_EXPIRE: int = Field(default=1209600, ge=300)
     COOKIE_SECURE: bool = False
+    #: 内网明文 HTTP 部署的**显式放行开关**（Phase 344，2026-12-07）。
+    #:
+    #: 生产环境默认要求 `COOKIE_SECURE=True`；但校内网交付常常没有证书、只能跑
+    #: `http://<内网IP>` —— 此时 Secure Cookie 不会被浏览器回传，登录能过、
+    #: 之后所有写请求（CSRF 双提交）全被拒，看起来像"登录后什么都没反应"。
+    #: 与其让人去把 `ENVIRONMENT` 改成 development（那会连带放开 CORS 本机正则、
+    #: 关掉生产校验），不如开一个**看得见、可审计**的开关：默认 False，
+    #: 置 True 即表示"我知道这是明文 HTTP，接受会话 Cookie 可被嗅探的风险"。
+    ALLOW_INSECURE_HTTP: bool = False
 
     # 跨域与安全
     CORS_ORIGINS: str = (
@@ -159,8 +168,11 @@ class Settings(BaseSettings):
                 raise ValueError("生产环境 JWT_SECRET 至少需要 32 个字符")
             if self.JWT_SECRET == "replace-with-at-least-32-random-bytes":
                 raise ValueError("生产环境不能使用样例 JWT_SECRET")
-            if self.COOKIE_SECURE is False:
-                raise ValueError("生产环境必须开启 COOKIE_SECURE")
+            if self.COOKIE_SECURE is False and not self.ALLOW_INSECURE_HTTP:
+                raise ValueError(
+                    "生产环境必须开启 COOKIE_SECURE（内网明文 HTTP 部署请显式设置 "
+                    "ALLOW_INSECURE_HTTP=true，并自担会话 Cookie 可被嗅探的风险）"
+                )
         return self
 
 

@@ -19,15 +19,48 @@
  *
  * 为什么单独成组件而不塞进 `TaskCenterView`：那个文件已经 2000+ 行，
  * 这块有独立的数据聚合（分页拉全量 + 按教研室分组 + 完成率），单独放才改得动。
+ *
+ * ## Phase 242（2026-12-01 用户需求）：按教师看进展
+ *
+ * 用户原话：
+ *
+ * > 在教研室主任账号下项目中心-当期档案中添加以下功能实现查看不同教师档案进展
+ *
+ * 截图最初给了四个筛选字段，同日用户裁决**去掉「档案类型」「来源」**，只剩
+ * **负责人 + 状态**（当期档案全是 `PROJECT` + `source='manual'`，那两项零区分度）。实现要点：
+ *
+ * 1. 筛选在**前端**做（全量已在内存），统计卡 / 完成率 / 催办数会一起变 —— 口径
+ *    见 `utils/currentYearFilter.ts` 顶部注释；
+ * 2. 额外给了**分组维度切换**（按教研室 / 按负责人）：「不同教师档案进展」逐位筛选
+ *    只能一次看一个人，按负责人分组才能一屏看到全室每位老师的完成率；
+ * 3. 数据范围仍由后端 `data_scope` 定，本组件只做减法 —— **不许**把
+ *    `department_id` / `college_id` 塞进 `searchArchives({...})`（Phase 233 的断言）。
  */
 import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import { ArrowRight } from '@element-plus/icons-vue'
 
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
+import UserSelect from '@/components/UserSelect.vue'
 import { remindArchives, searchArchives, type ArchiveRow } from '@/api/archives'
-import { archiveStatusTag, archiveStatusText } from '@/utils/archiveStatus'
+import {
+  archiveStatusTag,
+  archiveStatusTagEffect,
+  archiveStatusText,
+  isVoidStatus,
+} from '@/utils/archiveStatus'
+import {
+  CURRENT_YEAR_STATUS_OPTIONS,
+  emptyCurrentYearFilters,
+  filterCurrentYearRows,
+  hasActiveFilter,
+  type CurrentYearFilters,
+  type CurrentYearGroupBy,
+} from '@/utils/currentYearFilter'
+import CurrentYearDeptStatsTable from '@/components/CurrentYearDeptStatsTable.vue'
+import TablePager from '@/components/TablePager.vue'
 import { useAuthStore } from '@/stores/auth'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
 import { useCurrentAcademicYear } from '@/composables/useCurrentAcademicYear'
 import { notifyError } from '@/utils/notify'
 
@@ -36,7 +69,47 @@ const { load: loadYears, startYear, text: yearText, loaded: yearsLoaded } = useC
 
 const rows = ref<ArchiveRow[]>([])
 const loading = ref(false)
-const remindingIds = ref<number[]>([])
+/** 顶部「催办未完成」的提交中状态（2026-12-01 起催办只剩这一个入口，所以只要一个布尔）。 */
+const remindingAll = ref(false)
+
+/**
+ * 筛选条件（Phase 242）：四个字段互相独立、可叠加，空值 = 不限。
+ *
+ * `resetFilters()` 要给整块**新对象**而不是逐个清字段 —— `filters` 是 `ref` 包的对象，
+ * 逐个改也能触发，但整体替换更不容易漏字段（下次加字段时不用再来改一次重置逻辑）。
+ */
+const filters = ref<CurrentYearFilters>(emptyCurrentYearFilters())
+
+/** 分组维度：默认按教研室（Phase 233 原口径），可切到按负责人看「每位老师的进展」。 */
+const groupBy = ref<CurrentYearGroupBy>('department')
+
+const filterActive = computed(() => hasActiveFilter(filters.value))
+
+/**
+ * 筛选后的行：统计卡、分组、催办按钮**全部**基于它。
+ *
+ * 这就是「筛完看进度」的关键 —— 如果只在模板里 `v-if` 过滤行而统计仍读 `rows`，
+ * 用户选了某位老师会看到「应报 324」却只有 5 条明细，一眼就是 bug。
+ */
+const filteredRows = computed(() => filterCurrentYearRows(rows.value, filters.value))
+
+function resetFilters(): void {
+  filters.value = emptyCurrentYearFilters()
+}
+
+/**
+ * 负责人下拉的候选范围：**只影响候选人列表**，不影响查询（范围仍由后端 `data_scope` 定）。
+ * 教研室主任只搜本室、学院管理员搜本院、超管全量 —— 与 `ArchivesView` 同一套传参口径。
+ */
+/** 教研室维度表只对「学院 / 超管」有意义（教研室自己看到的就是本室一行）。 */
+const showDeptStats = computed(
+  () => authStore.profile.isSuper || authStore.dataScope === 'COLLEGE',
+)
+
+const userScopeDepartmentId = computed<number | null>(() => authStore.profile.departmentId ?? null)
+const userScopeCollegeId = computed<number | null>(() =>
+  authStore.profile.departmentId ? null : (authStore.profile.collegeId ?? null),
+)
 
 /** 分页拉全量（后端 `page_size` 上限 100，统计全量必须翻页）。 */
 const PAGE_SIZE = 100
@@ -110,33 +183,94 @@ function addToBucket(bucket: Bucket, row: ArchiveRow): void {
   if (row.assign_status === 'unassigned') bucket.unassigned += 1
 }
 
-/** 按教研室分组；未分配（院系公共池）与无教研室的归到「未分配」。 */
-const groups = computed<Bucket[]>(() => {
+/**
+ * 分组键。
+ *
+ * `key` 带维度前缀（`dept:` / `resp:`）—— 切换分组维度时若 key 撞车（比如教研室 3 与
+ * 用户 3 都叫 `3`），`collapsed` 里残留的旧 key 会误命中新分组，折叠状态就乱了。
+ */
+function groupKeyOf(row: ArchiveRow, by: CurrentYearGroupBy): { key: string; name: string } {
+  if (by === 'responsible') {
+    if (!row.responsible_user_id) return { key: 'resp:__none__', name: '未指定负责人' }
+    return {
+      key: `resp:${row.responsible_user_id}`,
+      name: row.responsible_name ?? `用户 ${row.responsible_user_id}`,
+    }
+  }
+  const unassigned = row.assign_status === 'unassigned'
+  return {
+    key: unassigned ? 'dept:__unassigned__' : `dept:${row.department_id ?? '__none__'}`,
+    name: unassigned ? '未分配（院系公共池）' : (row.department_name ?? '未归属教研室'),
+  }
+}
+
+function groupRows(list: readonly ArchiveRow[], by: CurrentYearGroupBy): Bucket[] {
   const map = new Map<string, Bucket>()
-  for (const row of rows.value) {
-    const unassigned = row.assign_status === 'unassigned'
-    const key = unassigned ? '__unassigned__' : String(row.department_id ?? '__none__')
-    const name = unassigned ? '未分配（院系公共池）' : (row.department_name ?? '未归属教研室')
+  for (const row of list) {
+    const { key, name } = groupKeyOf(row, by)
     const bucket = map.get(key) ?? emptyBucket(key, name)
     addToBucket(bucket, row)
     map.set(key, bucket)
   }
-  return [...map.values()].sort(
-    (a, b) => pendingOf(b) - pendingOf(a) || b.rows.length - a.rows.length || a.name.localeCompare(b.name),
-  )
-})
+  return [...map.values()]
+}
 
-/** 分组的展开状态：**有未完成的默认展开**，100% 的那几组默认收起（325 条全铺开没法看）。 */
-const collapsed = ref<string[]>([])
+/**
+ * 「未分配（院系公共池）」不进这一页的列表（2026-12-03 用户口径「未分配去掉」）。
+ *
+ * 院系负责人看这一页是为了盯各教研室的进度；公共池里那些还没认领的档案在档案中心处理，
+ * 摆在这里只会让每个教研室分组下面多一坨"没人管"的明细。统计卡里的「未分配」数字保留
+ * （它仍然回答"还有多少没分下去"），只是这里不再列明细。
+ */
+const listedRows = computed(() =>
+  filteredRows.value.filter((row) => row.assign_status !== 'unassigned'),
+)
+
+/** 按教研室（默认）/ 按负责人分组；无负责人的各自单独一桶。 */
+const groups = computed<Bucket[]>(() =>
+  groupRows(listedRows.value, groupBy.value).sort(
+    (a, b) => pendingOf(b) - pendingOf(a) || b.rows.length - a.rows.length || a.name.localeCompare(b.name),
+  ),
+)
+
+/**
+ * 分组的展开状态：**默认全部收起**（2026-12-03 用户口径「默认为收起不打开」）。
+ *
+ * 之前是"有未完成的默认展开、100% 的收起"—— 院系负责人一进来就看到一堆明细，
+ * 现在反过来：只留一组行标题 + 进度，点哪个展开哪个。
+ */
+/**
+ * 组内明细**分页**（2026-12-03 用户口径「档案列表做一个分页，默认 20 条」）。
+ *
+ * 一个教研室 80 条，展开就是 80 行往下滚 —— 按 `TablePager` 的通用口径每页 20 条
+ * （跟随全站「N 条/页」设置），每组**各记各的页码**：展开 A 组翻到第 2 页，再展开 B 组仍从第 1 页开始。
+ */
+const { pageSize } = useTablePageSize()
+const groupPages = ref<Record<string, number>>({})
+
+function pageOfGroup(group: Bucket): number {
+  return clampPage(groupPages.value[group.key] ?? 1, group.rows.length, pageSize.value)
+}
+
+function setPageOfGroup(group: Bucket, page: number): void {
+  groupPages.value = { ...groupPages.value, [group.key]: page }
+}
+
+/** 当前页要渲染的行（先排序再切片，"未完成在前"跨页也成立）。 */
+function pagedRows(group: Bucket): ArchiveRow[] {
+  return slicePage(sortedRows(group), pageOfGroup(group), pageSize.value)
+}
+
+const expandedKeys = ref<string[]>([])
 
 function isExpanded(group: Bucket): boolean {
-  return !collapsed.value.includes(group.key)
+  return expandedKeys.value.includes(group.key)
 }
 
 function toggleGroup(group: Bucket): void {
-  collapsed.value = isExpanded(group)
-    ? [...collapsed.value, group.key]
-    : collapsed.value.filter((key) => key !== group.key)
+  expandedKeys.value = isExpanded(group)
+    ? expandedKeys.value.filter((key) => key !== group.key)
+    : [...expandedKeys.value, group.key]
 }
 
 /** 未完成（草稿 / 审核中）—— 组标题的「进度」与默认展开都看它。 */
@@ -156,22 +290,21 @@ function sortedRows(bucket: Bucket): ArchiveRow[] {
 
 const totals = computed<Bucket>(() => {
   const bucket = emptyBucket('__all__', '全部')
-  for (const row of rows.value) addToBucket(bucket, row)
+  for (const row of filteredRows.value) addToBucket(bucket, row)
   return bucket
 })
 
 /**
- * 数据到位后把「全部已归档」的组默认收起。
+ * 换数据（筛选 / 刷新）后清空展开态：分组 key 会变，残留的旧 key 会误命中新分组。
  *
- * 325 条全铺开时，完成率一眼可见反而没人看得见 —— 收起 100% 的组，
- * 留下的就是「还没干完的」。
+ * 2026-12-03 起默认就是"全部收起"，所以这里**只清空**、不再按完成率自动折。
  */
-watch(groups, (list) => {
-  collapsed.value = list.filter((group) => pendingOf(group) === 0).map((group) => group.key)
+watch(listedRows, () => {
+  expandedKeys.value = []
 })
 
-/** 全部可催办的档案（顶部按钮用）。 */
-const remindableRows = computed(() => rows.value.filter((row) => remindable(row)))
+/** 全部可催办的档案（顶部按钮用）—— 跟着筛选走，别催到范围外的人。 */
+const remindableRows = computed(() => filteredRows.value.filter((row) => remindable(row)))
 
 function rateOf(done: number, total: number): number {
   if (total <= 0) return 0
@@ -206,18 +339,26 @@ function remindable(row: ArchiveRow): boolean {
 }
 
 /**
- * 催办（Phase 233）：传**档案 id**，服务端按负责人合并成「你有 N 项还没交」一人一条。
+ * 催办：传**档案 id**，服务端按负责人合并成「你有 N 项还没交」一人一条。
+ *
+ * 2026-12-01 用户裁决（截图圈了分组标题与每行的「催办」）：
+ *
+ * > 去掉催办功能，上面已经有了
+ *
+ * 于是**只剩顶部「催办未完成（N）」这一个入口**。不只是嫌重复 —— 服务端是按**负责人合并**
+ * 发通知的，分组级/行级的按钮其实催不出更细的粒度，只会让人以为「只催了这一组/这一条」。
+ * 唯一入口也让「催谁」跟当前筛选绑在一起（`remindableRows` 基于 `filteredRows`）。
  *
  * 不走 `POST /notifications/remind`：那条路按任务项，而台账档案的 `task_item_id` 多为空，
- * 整批会 404（实测 2026 学年 326 份里 0 份有 item id）。
+ * 整批会 404（实测 326 份里 0 份有 item id）。
  */
-async function remind(archiveIds: number[]): Promise<void> {
-  const ids = [...new Set(archiveIds)]
+async function remindAll(): Promise<void> {
+  const ids = [...new Set(remindableRows.value.map((row) => row.id))]
   if (ids.length === 0) {
     ElMessage.warning('没有可催办的档案（未分配或已提交）')
     return
   }
-  remindingIds.value = [...remindingIds.value, ...ids]
+  remindingAll.value = true
   try {
     const result = await remindArchives(ids, null)
     if (result.notified > 0) {
@@ -228,24 +369,8 @@ async function remind(archiveIds: number[]): Promise<void> {
   } catch (err) {
     notifyError(err instanceof Error ? err.message : '催办失败')
   } finally {
-    remindingIds.value = remindingIds.value.filter((id) => !ids.includes(id))
+    remindingAll.value = false
   }
-}
-
-async function remindRow(row: ArchiveRow): Promise<void> {
-  await remind([row.id])
-}
-
-async function remindGroup(bucket: Bucket): Promise<void> {
-  await remind(bucket.rows.filter((row) => remindable(row)).map((row) => row.id))
-}
-
-function groupRemindableCount(bucket: Bucket): number {
-  return bucket.rows.filter((row) => remindable(row)).length
-}
-
-function isReminding(row: ArchiveRow): boolean {
-  return remindingIds.value.includes(row.id)
 }
 </script>
 
@@ -256,18 +381,65 @@ function isReminding(row: ArchiveRow): boolean {
         当期档案
         <span class="current-year-year">{{ yearText }} 学年</span>
         <span class="current-year-scope">范围：{{ scopeText }}</span>
+        <span v-if="filterActive" class="current-year-scope current-year-filtered">
+          已筛 {{ filteredRows.length }} / {{ rows.length }} 条
+        </span>
       </div>
       <div class="current-year-actions">
+        <!-- 催办的**唯一**入口（2026-12-01 用户裁决：分组与行内的「催办」都去掉） -->
         <el-button
           v-if="canRemind && remindableRows.length > 0"
           size="small"
           type="primary"
           plain
-          @click="remind(remindableRows.map((row) => row.id))"
+          :loading="remindingAll"
+          @click="remindAll"
         >
           催办未完成（{{ remindableRows.length }}）
         </el-button>
         <el-button size="small" @click="load">刷新</el-button>
+      </div>
+    </div>
+
+    <!--
+      Phase 242：筛选只剩两个字段 —— **负责人 + 状态**（同日用户裁决去掉「档案类型」「来源」：
+      当期档案全是 `PROJECT` + `source='manual'`，筛了也筛不出差别）。
+      负责人下拉的候选人范围跟着本账号走（本室 / 本院 / 全校），但**查询范围不变**
+      —— 那是后端的 `data_scope`，前端只做减法。
+    -->
+    <div class="current-year-filters">
+      <div class="filter-item">
+        <span class="filter-label">负责人</span>
+        <UserSelect
+          v-model="filters.responsibleUserId"
+          :college-id="userScopeCollegeId"
+          :department-id="userScopeDepartmentId"
+          placeholder="搜索姓名/工号"
+          clearable
+          class="filter-control"
+        />
+      </div>
+      <div class="filter-item">
+        <span class="filter-label">状态</span>
+        <el-select v-model="filters.status" class="filter-control" placeholder="全部">
+          <el-option label="全部" value="" />
+          <el-option
+            v-for="item in CURRENT_YEAR_STATUS_OPTIONS"
+            :key="item.value"
+            :label="item.label"
+            :value="item.value"
+          />
+        </el-select>
+      </div>
+      <div class="filter-item filter-item-actions">
+        <!-- 逐位筛只能一次看一个人；按负责人分组才能一屏看到全室每位老师的完成率 -->
+        <el-radio-group v-model="groupBy" size="small">
+          <el-radio-button value="department">按教研室</el-radio-button>
+          <el-radio-button value="responsible">按负责人</el-radio-button>
+        </el-radio-group>
+        <el-button v-if="filterActive" link type="primary" size="small" @click="resetFilters">
+          清空筛选
+        </el-button>
       </div>
     </div>
 
@@ -303,11 +475,22 @@ function isReminding(row: ArchiveRow): boolean {
       </div>
     </div>
 
+    <!-- Phase 271：本院及下级教研室的进展总览（与「统计分析 → 教研室维度」同一个接口） -->
+    <CurrentYearDeptStatsTable v-if="showDeptStats" :year="startYear" />
+
     <el-empty
       v-if="!loading && rows.length === 0"
       description="当前学年还没有档案（先在档案中心发布学年档案任务，或等学院下发）"
       :image-size="60"
     />
+    <!-- 有数据但被筛空了：别让人以为「这个学年没档案」，给一键回到全量 -->
+    <el-empty
+      v-else-if="!loading && filteredRows.length === 0"
+      description="没有符合筛选条件的档案"
+      :image-size="60"
+    >
+      <el-button size="small" @click="resetFilters">清空筛选</el-button>
+    </el-empty>
 
     <section v-for="group in groups" :key="group.key" class="current-year-group">
       <div class="current-year-group-head" @click="toggleGroup(group)">
@@ -321,40 +504,27 @@ function isReminding(row: ArchiveRow): boolean {
           <template v-if="pendingOf(group)">· 待处理 {{ pendingOf(group) }}</template>
           <template v-if="group.unassigned">· 未分配 {{ group.unassigned }}</template>
         </span>
-        <el-button
-          v-if="canRemind && groupRemindableCount(group) > 0"
-          link
-          type="primary"
-          size="small"
-          @click.stop="remindGroup(group)"
-        >
-          催办未完成（{{ groupRemindableCount(group) }}）
-        </el-button>
       </div>
       <div v-if="isExpanded(group)" class="current-year-rows">
+        <!-- 行内不再有「催办」（2026-12-01 用户裁决）：催办只在顶部一次催当前筛选内的全部 -->
         <ArchiveCompactRow
-          v-for="row in sortedRows(group)"
+          v-for="row in pagedRows(group)"
           :key="row.id"
           :type-label="typeLabelOf(row)"
           :type-tag="row.archive_type === 'PROJECT' ? 'primary' : 'success'"
           :name="row.name"
           :status-text="archiveStatusText(row.status)"
           :status-tag="archiveStatusTag(row.status)"
+          :status-effect="archiveStatusTagEffect(row.status)"
+          :status-struck="isVoidStatus(row.status)"
           :meta-items="metaOf(row)"
           :clickable="false"
-        >
-          <template v-if="remindable(row)" #actions>
-            <el-button
-              link
-              type="primary"
-              size="small"
-              :loading="isReminding(row)"
-              @click="remindRow(row)"
-            >
-              催办
-            </el-button>
-          </template>
-        </ArchiveCompactRow>
+        />
+        <TablePager
+          :page="pageOfGroup(group)"
+          :total="group.rows.length"
+          @update:page="setPageOfGroup(group, $event)"
+        />
       </div>
     </section>
   </div>
@@ -390,6 +560,44 @@ function isReminding(row: ArchiveRow): boolean {
   font-size: 12px;
   font-weight: 400;
   color: var(--el-text-color-secondary);
+}
+
+.current-year-filtered {
+  color: var(--el-color-primary);
+}
+
+/* Phase 242：筛选条 —— label 在左、控件在右，与档案中心那套视觉一致 */
+.current-year-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px 24px;
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  border: 1px solid var(--el-border-color-lighter);
+  border-radius: 6px;
+}
+
+.filter-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.filter-label {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  white-space: nowrap;
+}
+
+.filter-control {
+  width: 170px;
+}
+
+/* 分组维度切换 + 清空筛选贴到右端，不跟四个筛选项抢中间的空间 */
+.filter-item-actions {
+  margin-left: auto;
+  gap: 12px;
 }
 
 .current-year-stats {

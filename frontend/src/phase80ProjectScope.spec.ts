@@ -26,9 +26,13 @@ describe('Phase 80 学院下发：表格改单选（2026-11-19 去掉「完成�
     expect(raw).not.toContain('<el-checkbox')
   })
 
-  it('载荷固定「两可」模式，且不再发 form_ids', () => {
-    // 后端缺省是 FORM_ONLY（且必须带 form_ids），所以这个字段不能省，只能写死。
-    expect(raw).toContain("archive_mode: 'FORM_AND_ATTACHMENT',")
+  it('Phase 324：项目下发整体下线 —— 下发统一走「发布学年档案任务」', () => {
+    // 弹窗、提交函数、入口按钮都不该再出现
+    expect(raw).not.toContain('submitDispatch')
+    expect(raw).not.toContain('openDispatch')
+    expect(raw).not.toContain('项目下发（弹窗）')
+    expect(raw).not.toContain('dispatchVisible')
+    // 不再发 form_ids（历史口径仍在）
     expect(raw).not.toContain('form_ids:')
     expect(raw).not.toContain('hasForm')
   })
@@ -40,18 +44,19 @@ describe('Phase 80 学院下发：表格改单选（2026-11-19 去掉「完成�
     expect(raw).not.toContain('const dispatchBlocked')
   })
 
-  it('「教研室主任为负责人」默认开启', () => {
-    expect(raw).toContain('use_director: true,')
-    // 默认值不能再用"拦人式"校验把「不选教研室 = 只建项目」堵死，改为提交时按语义收敛
-    expect(raw).toContain('form.value.use_director && form.value.department_ids.length > 0')
+  it('Phase 324：项目下发的表单状态与校验一并移除', () => {
+    expect(raw).not.toContain('use_director: true,')
+    expect(raw).not.toContain('form.value.use_director')
     expect(raw).not.toContain('勾选「教研室主任为负责人」前，请先选择下发教研室')
   })
 
-  it('「档案类别」下拉 = 全部 + 栏目树一级类别的全称', () => {
-    expect(raw).toContain('label="全部"')
-    expect(raw).toContain(':label="`${c.code} ${c.name}`"')
-    expect(raw).toContain('v-for="c in categoryNodes"')
-    // 不再从表格 theme_code 反推主题（那样只能看到配了表的 5 个）
+  it('Phase 324：项目下发的「档案名称」多选随弹窗一起下线', () => {
+    expect(raw).not.toContain('dispatchCategoryIds')
+    expect(raw).not.toContain('label="档案类别"')
+    // 学年任务的「下发对象 / 栏目范围」仍在
+    expect(raw).toContain('annualTargetOptions')
+    expect(raw).toContain('annualCategoryScope')
+    // 不再从表格 theme_code 反推主题
     expect(raw).not.toContain('const topicOptions = computed(')
   })
 })

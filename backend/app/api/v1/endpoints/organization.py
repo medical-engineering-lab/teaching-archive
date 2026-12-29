@@ -192,6 +192,10 @@ async def list_rooms(
     keyword: str | None = Query(None, max_length=100, description="名称或编码模糊搜索"),
     status: int | None = Query(None, ge=0, le=1, description="启用状态筛选"),
     college_id: int | None = Query(None, ge=1, description="按学院筛选"),
+    kind: str | None = Query(
+        None,
+        description="Phase 307：按机构类型筛（TEACHING 教研室 / FUNCTIONAL 职能部门）；不传 = 全部",
+    ),
     page_info: tuple[int, int] = Depends(pagination_params),
     session=Depends(get_session),
     principal: Principal = Depends(_view_checker),
@@ -203,6 +207,7 @@ async def list_rooms(
         keyword=keyword,
         status=status,
         college_id=college_id,
+        kind=kind,
         page=page,
         page_size=page_size,
     )

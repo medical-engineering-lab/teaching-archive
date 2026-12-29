@@ -115,6 +115,7 @@ def _to_read(node: Department, leader_names: dict[int, str]) -> OrgRead:
     return OrgRead(
         id=node.id,
         type=DepartmentType(node.type),
+        kind=getattr(node, "kind", None),
         parent_id=node.parent_id,
         name=node.name,
         code=node.code,
@@ -276,6 +277,7 @@ async def list_rooms(
     keyword: str | None = None,
     status: int | None = None,
     college_id: int | None = None,
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[OrgRead], int]:
@@ -285,6 +287,7 @@ async def list_rooms(
         DepartmentType.ROOM,
         keyword=keyword,
         status=status,
+        kind=kind,
         page=page,
         page_size=page_size,
         **filters,

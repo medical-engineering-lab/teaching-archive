@@ -147,13 +147,15 @@ describe('Phase 100 §3 协作人只看自己的材料（行级能力位）', ()
     expect(ENTRY_CONTENT).toContain('function canDownloadRow(row: ArchiveEntry): boolean {')
     expect(ENTRY_CONTENT).toContain('return row.can_download !== false')
     expect(ENTRY_CONTENT_CODE).toContain('v-if="canPreviewRow(row)"')
-    expect(ENTRY_CONTENT_CODE).toContain('v-if="canDownloadRow(row)"')
+    // Phase 246：下载在能力位之外还叠了一条「空文件材料不给下载」的闸门
+    expect(ENTRY_CONTENT_CODE).toMatch(/v-if="canDownloadRow\(row\)(\s*&&[^"]*)?"/)
   })
 })
 
 describe('Phase 100 §6 材料列表按提交人分组', () => {
   it('表格数据源改成 displayEntries（不是裸 entries）', () => {
-    expect(ENTRY_CONTENT_CODE).toContain(':data="displayEntries"')
+    // Phase 264：表格绑的是分页后的切片（数据源仍是 displayEntries）
+    expect(ENTRY_CONTENT_CODE).toContain(':data="pageEntries"')
     expect(ENTRY_CONTENT_CODE).toContain('const displayEntries = computed<ArchiveEntry[]>(() => {')
   })
 

@@ -277,6 +277,8 @@ async def teacher_rows(
     keyword: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    sort_by: str = "user_id",
+    sort_order: str = "asc",
 ) -> dict[str, Any]:
     """教师维护明细（学院 → 教研室 → 教师下钻）。"""
     scope = _resolve_scope(principal, college_id)
@@ -285,6 +287,18 @@ async def teacher_rows(
     safe_size = min(max(page_size, 1), 100)
 
     exprs = _bucket_expr()
+    # Phase 348：聚合表的排序白名单（键为前端列 prop，值为 SQL 表达式）
+    sortable = {
+        "user_id": User.id,
+        "user_name": User.real_name,
+        "department_name": Department.name,
+        "items_total": func.count(MaintenanceItem.id),
+        "done": exprs["done"],
+        "reviewing": exprs["reviewing"],
+        "archived": exprs["archived"],
+    }
+    column = sortable.get(sort_by, User.id)
+    order = column.desc() if sort_order.lower() == "desc" else column.asc()
     stmt = (
         select(
             User.id,
@@ -313,7 +327,9 @@ async def teacher_rows(
     total = int(await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0)
     rows = (
         await session.execute(
-            stmt.order_by(User.id).offset((safe_page - 1) * safe_size).limit(safe_size)
+            stmt.order_by(order, User.id.asc())
+            .offset((safe_page - 1) * safe_size)
+            .limit(safe_size)
         )
     ).all()
 

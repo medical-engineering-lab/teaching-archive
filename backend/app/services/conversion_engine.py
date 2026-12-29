@@ -76,8 +76,8 @@ def find_soffice(binary: str | None = None) -> str | None:
     if found:
         return found
     for path in (
-        r"C:\Program Files\LibreOffice\program\soffice.exe",
-        r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
+        "C:/Program Files/LibreOffice/program/soffice.exe",
+        "C:/Program Files (x86)/LibreOffice/program/soffice.exe",
         "/usr/bin/libreoffice",
         "/usr/bin/soffice",
     ):
@@ -96,6 +96,27 @@ def find_font() -> str | None:
 # --------------------------------------------------------------------------- #
 # 子进程
 # --------------------------------------------------------------------------- #
+def _clean_path() -> str:
+    """给 soffice 用的 PATH：**剔掉 `/mnt/*`（Windows 盘挂载）**，Phase 249。
+
+    ```text
+    实测（2026-12-02 本机 WSL，PATH 里因此有 80 多个 /mnt/c、/mnt/e 目录）
+      javaldx（LibreOffice 启动脚本里的 Java 探测）  默认 PATH → 59.6 秒
+                                                     干净 PATH → 23 毫秒
+      一次 docx→pdf 的总耗时                          60 秒 → 1 秒量级
+    ```
+
+    也就是说：用户点「预览」看到的 `timeout of 20000ms exceeded`，20 秒里
+    后端其实一行转换都没做 —— 全花在 javaldx 顺着 Windows PATH 去 /mnt/c 找 JVM
+    （9p 文件系统 stat 极慢）。Windows 侧的 `/mnt/c/.../javapath` 还会让它误判。
+
+    保留其余条目（`/usr/local/bin` 之类本地工具链照旧），只去掉 Windows 挂载点。
+    """
+    raw = os.environ.get("PATH", "")
+    kept = [item for item in raw.split(os.pathsep) if item and not item.startswith("/mnt/")]
+    return os.pathsep.join(kept) or "/usr/local/bin:/usr/bin:/bin"
+
+
 def _default_runner(cmd: Sequence[str], timeout: int, env: dict[str, str]) -> RunnerResult:
     try:
         completed = subprocess.run(  # noqa: S603 - 参数数组调用，无 shell
@@ -154,7 +175,8 @@ def convert_office(
         env = {
             "HOME": str(workdir),
             "TMPDIR": str(workdir),
-            "PATH": os.environ.get("PATH", ""),
+            # Phase 249：**必须传干净的 PATH**，见 `_clean_path()` 的实测数据
+            "PATH": _clean_path(),
         }
         cmd = [
             executable,

@@ -27,7 +27,8 @@ describe('材料上传入口：列表不再直连上传', () => {
     const raw = source('./components/TeacherArchiveTabs.vue')
     expect(raw).not.toContain('UploadMaterialDialog')
     expect(raw).not.toContain('@click="openUploadMaterial(row)"')
-    expect(raw).toContain("return '上传文件'")
+    // Phase 245：卡片文案随合并逻辑搬到 `utils/myArchives.ts`（无表材料如实说「上传文件」）
+    expect(source('./utils/myArchives.ts')).toContain("'上传文件'")
   })
 })
 
@@ -64,9 +65,17 @@ describe('材料上传唯一实现：ArchiveEntryContent / FormFillView', () => 
     const raw = source('./components/ArchiveEntryContent.vue')
     const calls = raw.match(/attachmentUploadError\([^)]*\)/gs) ?? []
     expect(calls.length).toBeGreaterThan(0)
+    // 2026-12-23：预检的第 3 参改为 `uploadPolicyFor(row)`（表29 佐证行用压缩包策略，
+    // 其余行用材料链策略）—— 它内部返回的就是后端下发的 `allowed_extensions`。
+    expect(raw).toContain('function uploadPolicyFor(')
+    expect(raw).toContain('allowed_extensions')
     for (const call of calls) {
-      expect(call, ' 的 ' + call + ' 未接后端下发清单').toMatch(/allowed_extensions/)
+      // 2026-12-23：传入的是 `const policy = uploadPolicyFor(row)` 的 `policy?.allowed_extensions`
+      // 与 `policy?.max_bytes`（上限随策略下发：材料链 50MB / 表29 佐证 100MB）。
+      expect(call, ' 的 ' + call + ' 未接后端下发清单').toMatch(/policy\?\.allowed_extensions/)
+      expect(call, ' 的 ' + call + ' 未接后端下发上限').toMatch(/policy\?\.max_bytes/)
     }
+    expect(raw).toContain('const policy = uploadPolicyFor(row)')
     expect(raw).toContain("from '@/utils/uploadPolicy'")
     expect(raw).not.toContain('ATTACHMENT_ACCEPT_EXTENSIONS')
 

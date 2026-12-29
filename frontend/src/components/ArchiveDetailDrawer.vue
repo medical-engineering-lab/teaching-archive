@@ -69,8 +69,10 @@ import {
 } from '@/utils/archiveActions'
 import { openArchiveEntryForm } from '@/utils/archiveNavigation'
 import {
+  archiveStatusTagEffect,
   archiveStatusTagWithAmend,
   archiveStatusTextWithAmend,
+  isVoidStatus,
 } from '@/utils/archiveStatus'
 import { useAuthStore } from '@/stores/auth'
 import ArchivePrimaryAction from '@/components/ArchivePrimaryAction.vue'
@@ -966,7 +968,12 @@ defineExpose({ refresh })
         -->
         <div class="detail-head">
           <div class="head-tags">
-            <el-tag size="small" :type="archiveStatusTagWithAmend(detail.status, detail.review_kind)">
+            <el-tag
+              size="small"
+              :type="archiveStatusTagWithAmend(detail.status, detail.review_kind)"
+              :effect="archiveStatusTagEffect(detail.status)"
+              :class="{ 'detail-status-void': isVoidStatus(detail.status) }"
+            >
               <!-- Phase 105 §八.2：维护档案的 draft 也显示「草稿」（删掉「进行中」别名）；
                    **Phase 130 §A5**：处于「修改中」（`ARCHIVE_AMEND_DRAFT`）时显式标注
                    「已归档 · 修改中」——此前该状态只在抽屉里驱动一个按钮，tag 上看不出来。 -->
@@ -1041,6 +1048,8 @@ defineExpose({ refresh })
               :has-form="detail.has_form"
               :archive-type="detail.archive_type"
               :archive-status="detail.status"
+              :college-id="detail.college_id ?? null"
+              :department-id="detail.department_id ?? null"
               :review-kind="detail.review_kind"
               :can-request-amend="canRequestAmend"
               :readonly="readOnly"
@@ -1212,5 +1221,11 @@ defineExpose({ refresh })
 
 .detail-tabs {
   margin-top: 8px;
+}
+
+/* Phase 340：「已撤销」= 白底描边 + 删除线（与「草稿」的浅灰实心分开） */
+.detail-status-void {
+  text-decoration: line-through;
+  opacity: 0.72;
 }
 </style>

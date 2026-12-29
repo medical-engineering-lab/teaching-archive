@@ -205,6 +205,14 @@ function unwrap<T>(payload: ApiEnvelope<T> | T): T {
 }
 
 /** 表单目录。 */
+/**
+ * **物理删除**表格（Phase 290）：表 + 全部版本 + 字段一起删。
+ * 被材料 / 填报实例 / 分配引用过的一律 409 —— 那种情况只能用「停用」。
+ */
+export async function purgeForm(formId: number): Promise<void> {
+  await http.delete<ApiEnvelope<null>>(`/archive-forms/${formId}/purge`)
+}
+
 export async function listForms(params: {
   form_type?: string
   status?: number
@@ -235,6 +243,8 @@ export interface FormCreatePayload {
   name: string
   form_type?: string
   form_frequency?: string
+  /** Phase 291：建表时直接挂到某个档案条目；不传 = 未归类 */
+  category_id?: number
 }
 
 export interface FormUpdatePayload {
@@ -248,6 +258,27 @@ export interface FormUpdatePayload {
 
 export async function createForm(payload: FormCreatePayload): Promise<FormDef> {
   const response = await http.post<ApiEnvelope<FormDef>>('/archive-forms', payload)
+  return unwrap(response.data)
+}
+
+/**
+ * 改表结构（Phase 294）：整表字段覆盖，**后端会生成一个新版本**（旧版本与旧数据不动）。
+ */
+export interface FormFieldInput {
+  key?: string
+  label: string
+  field_type?: string
+  required?: boolean
+  options?: Record<string, unknown> | null
+}
+
+export async function replaceFormFields(
+  formId: number,
+  fields: FormFieldInput[],
+): Promise<FormDetail> {
+  const response = await http.put<ApiEnvelope<FormDetail>>(`/archive-forms/${formId}/fields`, {
+    fields,
+  })
   return unwrap(response.data)
 }
 
@@ -463,7 +494,7 @@ export async function downloadFormPdf(record: FormPdfRecord): Promise<void> {
  * 全部下线，对应的 `FormAttachmentRecord` / `uploadFormAttachment` / `listFormAttachments` /
  * `deleteFormAttachment` / `previewFormAttachmentPdf` / `downloadFormAttachment(*)` 一并删除。
  *
- * 保留的只有**文件校验**（`utils/attachment.ts` 的白名单 + 20MB 预检）—— 它是
+ * 保留的只有**文件校验**（`utils/attachment.ts` 的白名单 + 50MB 预检）—— 它是
  * 「上传文件即建材料」的前端预检，服务端仍是最终准。
  */
 
@@ -524,4 +555,40 @@ export async function downloadFieldAttachment(
 ): Promise<void> {
   const blob = await fetchFieldAttachmentBlob(attachmentId)
   saveBlob(blob, fileName)
+}
+
+/** 从 Word（.docx）导入重复表行（2026-12-21）。只解析不写库：调用方把 rows 并入 content 后再保存。 */
+export interface WordImportColumn {
+  index: number
+  header: string
+  label: string
+  key: string
+}
+
+export interface WordImportResult {
+  rows: Record<string, string>[]
+  total: number
+  columns: WordImportColumn[]
+  unmatched_headers: string[]
+  missing_fields: { key: string; label: string }[]
+}
+
+export async function importWordRows(instanceId: number, file: File): Promise<WordImportResult> {
+  const body = new FormData()
+  body.append('file', file)
+  const response = await http.post<ApiEnvelope<WordImportResult>>(
+    `/archive-forms/instances/${instanceId}/import-word`,
+    body,
+  )
+  return unwrap(response.data)
+}
+
+export async function importPdfRows(instanceId: number, file: File): Promise<WordImportResult> {
+  const body = new FormData()
+  body.append('file', file)
+  const response = await http.post<ApiEnvelope<WordImportResult>>(
+    `/archive-forms/instances/${instanceId}/import-pdf`,
+    body,
+  )
+  return unwrap(response.data)
 }

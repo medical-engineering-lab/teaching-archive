@@ -8,8 +8,9 @@
  * ```text
  * 教师：       工作台 / 档案中心（四页签：档案填报 · 维护档案 · 已提交 · 已归档）
  *                  / 手动上传（/archives?manual=1，archive:create）
- * 教研室管理员： 工作台 / 项目中心（扁平，无子菜单）/ 档案中心 / 统计分析 / **人员** / 表格配置
+ * 教研室管理员： 工作台 / 项目中心（扁平，无子菜单）/ 档案中心 / 统计分析 / **人员**
  *                  （Phase 179：该页已瘦身成只有人员，菜单文案随之改「人员」，见 `resolveOrgMenuTitle`）
+ *                  （2026-12-01：**去掉「表格配置」** —— 表目录维护归学院管理员与超管）
  * 学院管理员：   工作台 / 项目管理（扁平，无子菜单）/ 档案中心 / 统计分析 / 人员与组织 / 表格配置
  * 超级管理员：   档案中心 / 统计分析 / 组织与人员 / 配置中心 / 系统参数 / 日志审计
  *                  （**全部一级、无 children**，Phase 40）
@@ -48,7 +49,15 @@ export interface MenuItem {
 }
 
 /** 矩阵遍历顺序（多角色账号按此顺序取并集，先命中先占位）。 */
-export const MENU_ROLE_ORDER = ['SUPER_ADMIN', 'COLLEGE_ADMIN', 'DEPARTMENT_ADMIN', 'TEACHER']
+export const MENU_ROLE_ORDER = [
+  'SUPER_ADMIN',
+  'COLLEGE_ADMIN',
+  // Phase 346：档案检查排在学院管理员之后、教研室管理员之前 ——
+  // 它的数据范围是 COLLEGE（> 教研室），但没有任何档案写权限（< 学院管理员）。
+  'ARCHIVE_INSPECTOR',
+  'DEPARTMENT_ADMIN',
+  'TEACHER',
+]
 
 /** 「人员与组织」的唯一落地地址（四个角色共用同一项）。 */
 export const ORG_MENU_INDEX = '/org-permission?tab=members'
@@ -85,6 +94,8 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
   ],
   DEPARTMENT_ADMIN: [
     { title: '统计分析', index: '/statistics', permission: 'statistics:view' },
+    // Phase 327：统计分析下面的只读「档案检查」（看院系/教研室档案内容）
+    { title: '档案检查', index: '/archive-check', permission: 'archive:view' },
     { title: '工作台', index: '/dashboard' },
     // 项目中心：接收学院项目 → 配教师维护哪些表 → 看维护进度（Phase 34 档案体系重构）
     // Phase 35：扁平化 —— 三个子栏目撤掉，点「项目中心」直接进 /task-center 默认页签
@@ -94,11 +105,30 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
       permission: 'maintenance:project:view',
     },
     { title: '档案中心', index: '/archives', permission: 'archive:view' },
+    // Phase 321：备份/还原独立成左侧功能（院系管理员、教研室主任都能用）
+    { title: '备份与还原', index: '/backup', permission: 'archive:update' },
     { title: '人员与组织', index: '/org-permission?tab=members', permission: 'department:view' },
-    { title: '表格配置', index: '/config-center', permission: 'form:view' },
+    // 2026-12-01 用户裁决：**去掉「表格配置」** ——
+    // 「去掉教研室主任的表格配置功能，这个功能归院系管理员和超级管理员」。
+    // 表目录增删改本来就是 `form:manage`（只授学院 + 超管），教研室那边只剩只读；
+    // 而只读目录在填报链路里已有入口（预览 / 下载空白表模板），独立页面属于死功能。
+    // 路由 `/config-center` 同步加了 `roles` 白名单兜底（见 router/index.ts），
+    // 深链进来跳 403 —— 不是靠「菜单没了」这种软约束。
+  ],
+  // Phase 346（2026-12-09 用户口径）：**档案检查**是一类独立账号 ——
+  // 只做「翻档案 → 打 A/B/C/D → 看统计」，没有任何档案写权限，所以菜单只有两项。
+  // 不挂「统计分析」：那是学院/超管的经营看板（含填报进度、人员活跃度），
+  // 与检查员的职责不是一回事；检查员要的数字在「评级统计」里已经全了。
+  ARCHIVE_INSPECTOR: [
+    { title: '档案检查', index: '/archive-check', permission: 'archive:check' },
+    { title: '评级统计', index: '/archive-check/stats', permission: 'archive:check:statistics' },
   ],
   COLLEGE_ADMIN: [
     { title: '统计分析', index: '/statistics', permission: 'statistics:view' },
+    // Phase 327：统计分析下面的只读「档案检查」
+    // Phase 346：学院管理员也能打分（见 `_COLLEGE_ADMIN_PERMISSIONS` 里的说明）
+    { title: '档案检查', index: '/archive-check', permission: 'archive:view' },
+    { title: '评级统计', index: '/archive-check/stats', permission: 'archive:check:statistics' },
     { title: '工作台', index: '/dashboard' },
     // 项目管理：下发项目给教研室 → 看教研室进度（Phase 34 档案体系重构）
     // Phase 35：扁平化 —— 「项目下发 / 项目进度」两个子栏目撤掉，进 /task-center 即可
@@ -108,6 +138,7 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
       permission: 'maintenance:project:view',
     },
     { title: '档案中心', index: '/archives', permission: 'archive:view' },
+    { title: '备份与还原', index: '/backup', permission: 'archive:update' },
     { title: '人员与组织', index: '/org-permission?tab=members', permission: 'department:view' },
     { title: '表格配置', index: '/config-center', permission: 'form:view' },
   ],
@@ -116,7 +147,10 @@ export const MENU_MATRIX: Record<string, MenuItem[]> = {
   // 「组织与人员」在超管端落地为「组织 / 人员」两个页签、默认「组织」（OrgPermissionView 按角色切换文案）。
   SUPER_ADMIN: [
     { title: '统计分析', index: '/statistics', permission: 'statistics:view' },
+    { title: '档案检查', index: '/archive-check', permission: 'archive:view' },
+    { title: '评级统计', index: '/archive-check/stats', permission: 'archive:check:statistics' },
     { title: '档案中心', index: '/archives', permission: 'archive:view' },
+    { title: '备份与还原', index: '/backup', permission: 'archive:update' },
     { title: '组织与人员', index: '/org-permission?tab=members', permission: 'department:view' },
     { title: '配置中心', index: '/config-center', permission: 'form:view' },
     { title: '系统参数', index: '/system/configs', permission: 'system:config' },

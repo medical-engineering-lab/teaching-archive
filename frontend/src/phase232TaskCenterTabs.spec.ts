@@ -36,11 +36,15 @@ describe('项目中心页签矩阵（Phase 232）', () => {
     )
   })
 
-  it('「维护档案配置」只剩学院一路（教研室的 maintenance-config-dept 已删）', () => {
+  it('「维护档案配置」只留给超管（2026-12-03：学院管理员也去掉了）', () => {
     expect(SOURCE).not.toContain('maintenance-config-dept')
     expect(SOURCE).toContain('name="maintenance-config"')
-    expect(slice('const availableTabs', 400)).toContain(
-      "if (isCollege.value && canProjectView.value) names.push('maintenance-config')",
+    // 改前是 `isCollege.value`（学院管理员）；用户口径「院系管理员的维护档案配置功能去掉」
+    expect(slice('const availableTabs', 500)).toContain(
+      "if (isSuper.value && canProjectView.value) names.push('maintenance-config')",
+    )
+    expect(slice('const availableTabs', 500)).not.toContain(
+      "isCollege.value && canProjectView.value) names.push('maintenance-config')",
     )
   })
 

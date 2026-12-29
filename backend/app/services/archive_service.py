@@ -1903,8 +1903,12 @@ def build_search_filters(
     created_to: dt.datetime | None,
     archive_type: str | None = None,
     assign_status: str | None = None,
+    scope_kind: str | None = None,
+    check_level: str | None = None,
+    include_inactive_category: bool = False,
 ) -> dict[str, Any]:
     return {
+        "include_inactive_category": include_inactive_category,
         "keyword": keyword,
         "name": name,
         "archive_no": archive_no,
@@ -1920,6 +1924,8 @@ def build_search_filters(
         "task_item_id": task_item_id,
         "source": source,
         "archive_type": archive_type,
+        "scope_kind": scope_kind,
+        "check_level": check_level,
         "conversion_status": conversion_status,
         "created_from": created_from,
         "created_to": created_to,
@@ -1948,6 +1954,7 @@ async def search_archives(
     sort_by: str = "created_at",
     sort_order: str = "desc",
     include_deleted: bool = False,
+    include_inactive_category: bool = False,
     **filters: Any,
 ) -> tuple[list[ArchiveRead], int]:
     filters = dict(filters)
@@ -1962,6 +1969,7 @@ async def search_archives(
         sort_by=sort_by,
         sort_order=sort_order,
         include_deleted=_deleted_visibility_allowed(principal, include_deleted),
+        include_inactive_category=include_inactive_category,
         **filters,
     )
     reads = await _to_reads(session, archives)
@@ -2745,6 +2753,17 @@ async def create_archive(
                         term=int(term or 0),
                         meta={**meta, "source": "create_archive"},
                     )
+                    # 2026-12-23：表29「教案书写制度及教案」除正文外还要一份
+                    # 「佐证材料（压缩包）」材料行 —— 建档即铺（幂等，其它栏目不生效）。
+                    await archive_entry_service.ensure_evidence_material(
+                        session,
+                        principal=principal,
+                        archive=archive,
+                        user_id=int(owner_id),
+                        year=int(payload.year),
+                        term=int(term or 0),
+                        meta={**meta, "source": "create_archive"},
+                    )
 
         await session.flush()
         queued = False
@@ -2965,6 +2984,29 @@ async def reassign_responsible(
     return await _to_detail(session, archive)
 
 
+async def _functional_can_maintain(
+    session: AsyncSession, principal: Principal, archive: Archive
+) -> bool:
+    """Phase 315：**职能部门**（学生部门 / 实验中心 / 科研 / 教学运行）能否维护这份档案。
+
+    用户口径（2026-12-04）：「职能部门维护的都是院系档案，不参与教研室档案管理」。
+    所以：操作人所属部门 `kind='FUNCTIONAL'` 且档案是**院系级**（`department_id == college_id`）、
+    同属一个学院时，允许改负责人（分配）—— 这正是"学生部门主任给院系档案分人"的场景。
+    """
+    if principal.data_scope != DataScope.DEPARTMENT or not principal.department_id:
+        return False
+    if principal.college_id is None:
+        return False
+    if int(archive.department_id or 0) != int(archive.college_id or 0):
+        return False
+    if int(archive.college_id or 0) != int(principal.college_id):
+        return False
+    from app.models.department import Department  # noqa: PLC0415
+
+    dept = await session.get(Department, int(principal.department_id))
+    return dept is not None and str(getattr(dept, "kind", "TEACHING")) == "FUNCTIONAL"
+
+
 async def _reassign_one(
     session: AsyncSession,
     *,
@@ -2988,7 +3030,9 @@ async def _reassign_one(
         raise bad_request(
             "该档案还在院系未分配池，请先认领到本教研室再分配", ErrorCode.INVALID_PARAMETER
         )
-    if not _can_edit_metadata(principal, ctx):
+    if not _can_edit_metadata(principal, ctx) and not await _functional_can_maintain(
+        session, principal, archive
+    ):
         raise forbidden("无权分配该档案", ErrorCode.DATA_SCOPE_DENIED)
     if archive.deleted_at is not None:
         raise bad_request("档案已删除，不能分配", ErrorCode.INVALID_PARAMETER)
@@ -3002,8 +3046,15 @@ async def _reassign_one(
     if previous_id == int(responsible_user_id):
         return archive, False
 
+    # Phase 315：把 `college_id` 一起传下去 —— 院系级档案（department_id == college_id）要按
+    # **学院归属**校验被分配人，否则职能部门（学生部门）给院系档案分本室老师会被判
+    # 「负责人不属于所选教研室」。
     await _validate_responsible(
-        session, principal, user_id=responsible_user_id, department_id=archive.department_id
+        session,
+        principal,
+        user_id=responsible_user_id,
+        department_id=archive.department_id,
+        college_id=archive.college_id,
     )
     archive.responsible_user_id = int(responsible_user_id)
     archive.updated_at = dt.datetime.now(tz=dt.UTC)

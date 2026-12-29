@@ -112,6 +112,15 @@ describe('Phase 184 单飞刷新', () => {
     expect(mocks.refresh).toHaveBeenCalledTimes(2)
   })
 
+  it('刷新返回 40106（被另一终端挤下线）→ 会话以 replaced 原因结束', async () => {
+    const onSessionEnded = vi.fn()
+    installAuthSession({ onSessionEnded })
+    mocks.refresh.mockRejectedValueOnce({ response: { data: { code: 40106 } } })
+
+    await expect(refreshAccessTokenSingleFlight()).resolves.toBeNull()
+    expect(onSessionEnded).toHaveBeenCalledWith('replaced')
+  })
+
   it('刷新成功广播 token-refreshed 给其他标签页', async () => {
     installAuthSession({})
     await refreshAccessTokenSingleFlight()

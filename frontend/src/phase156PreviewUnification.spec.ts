@@ -218,9 +218,12 @@ describe('Phase 156 §2.4：弹窗的三种状态口径', () => {
 describe('Phase 161：已有文件不再有「重新上传文件」入口', () => {
   it('已有文件没有 `⋯` / 重新上传；空材料仍保留「上传文件」', () => {
     const raw = stripComments(ENTRY)
+    // 2026-12-23：表29「佐证材料（压缩包）」行可随时「更换压缩包」——唯一例外，
+    // 它带 `isEvidenceRow(row) &&` 前缀（普通文件材料仍无「已有文件再上传」入口）。
     expect(raw).not.toContain(
-      'isFileMaterial(row) && row.can_edit && row.attachment_count > 0',
+      'v-if="isFileMaterial(row) && row.can_edit && row.attachment_count > 0',
     )
+    expect(raw).toContain('isEvidenceRow(row) && isFileMaterial(row) && row.can_edit && row.attachment_count > 0')
     expect(raw).not.toContain('重新上传文件')
     expect(raw).not.toContain('onFileMaterialCommand')
     // 空材料的上传入口仍在（否则永远没法上传第一份文件）

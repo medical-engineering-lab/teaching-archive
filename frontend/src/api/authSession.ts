@@ -55,7 +55,7 @@ const LOCAL_LOCK_WAIT_MS = 12_000
  */
 const ENDED_KEY = 'tams.auth.ended'
 
-export type SessionEndReason = 'expired' | 'logout'
+export type SessionEndReason = 'expired' | 'logout' | 'replaced'
 
 /** 标签页之间传递的消息（只传令牌与类型，不传用户信息）。 */
 export type AuthMessage =
@@ -215,7 +215,11 @@ export function refreshAccessTokenSingleFlight(): Promise<string | null> {
         expiresIn: result.expires_in,
       })
       return result.access_token
-    } catch {
+    } catch (err) {
+      // 40106：账号已在另一终端登录，旧 Refresh 已被撤销 —— 这是明确原因，
+      // 不能和普通 Cookie 过期混成一句「登录状态已失效」。
+      const code = (err as { response?: { data?: { code?: number } } })?.response?.data?.code
+      if (code === 40106) endSession('replaced')
       return null
     } finally {
       inflight = null

@@ -301,30 +301,12 @@ FIELD_BINDINGS: dict[str, dict[str, dict[str, Any]]] = {
             "mode": MODE_MATRIX,
         },
     },
-    # 表 77（Phase 208）：源表两张物理表 —— 表 0 是图书（r0 表头「种类/公共图书/…」，
-    # r1 才是「册数」数据行）、表 1 是期刊（r0/r1 两层表头，r2 才是数据行）。
-    # 之前两个矩阵**一个绑定都没有**（数字全丢），`plan` 却绑到表 0 的 (0,0) ——
-    # 那里是表头「种类」，`replace_cell_content` 一清格就把表头抹掉。
-    # 矩阵按 options.columns 顺序铺格：books 5 列 → 物理列 1..5；periodicals 4 列 → 1..4。
-    "77": {
-        "books": {"table_index": 0, "row": 1, "column": 1, "mode": MODE_MATRIX},
-        "periodicals": {"table_index": 1, "row": 2, "column": 1, "mode": MODE_MATRIX},
-    },
-    # 表 79-1/79-2：5 个扁平字段各落一格（源表列 0 是「序号」，由表自身留空）
-    "79-1": {
-        "name": {"table_index": 0, "row": 1, "column": 1, "mode": MODE_REPLACE},
-        "leader": {"table_index": 0, "row": 1, "column": 2, "mode": MODE_REPLACE},
-        "period": {"table_index": 0, "row": 1, "column": 3, "mode": MODE_REPLACE},
-        "level": {"table_index": 0, "row": 1, "column": 4, "mode": MODE_REPLACE},
-        "remark": {"table_index": 0, "row": 1, "column": 5, "mode": MODE_REPLACE},
-    },
-    "79-2": {
-        "name": {"table_index": 0, "row": 1, "column": 1, "mode": MODE_REPLACE},
-        "author": {"table_index": 0, "row": 1, "column": 2, "mode": MODE_REPLACE},
-        "rank": {"table_index": 0, "row": 1, "column": 3, "mode": MODE_REPLACE},
-        "time": {"table_index": 0, "row": 1, "column": 4, "mode": MODE_REPLACE},
-        "level": {"table_index": 0, "row": 1, "column": 5, "mode": MODE_REPLACE},
-    },
+    # 表 77（Phase 262）：按《2025图书目录》重设计成 repeating（名称/主编/出版社/出版日期/种类），
+    # 原来那两条矩阵绑定（books / periodicals）随之删除 —— 库里早就没有矩阵字段了。
+    # 表 79-1/79-2（Phase 258）：**已从 composite 转成 repeating**，这里不再有单元格绑定。
+    # 原来的 5 个 REPLACE 绑定是按播种里的 key（name/leader/…）写的，而库里字段是 col2…col7，
+    # 从来没真正命中过（`bound` 不为 0 但写出来的都是空串）。转行表后统一走**合成版式**：
+    # 表头一行 + 每个数据行一行，与「发表教学论文」等 40 多张重复表同一套。
 }
 
 

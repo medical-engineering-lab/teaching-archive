@@ -129,7 +129,9 @@ describe('Phase 102 §4.3 FormFillView：统一保存并返回', () => {
     expect(view).not.toContain('amendSubmitLabel')
     expect(view).not.toContain('submitArchiveAmend')
     expect(view).not.toContain('discardArchiveAmend')
-    expect(view).toContain('提交、审核、废弃均在详情页完成')
+    // Phase 254：那句灰色说明已按用户口径删除，改钉**行为**（保存并返回 = 唯一出口）
+    expect(view).toContain('onSaveAndReturn')
+    expect(view).not.toContain('onSubmitAmend')
   })
 
   it('保存并返回：保存成功置 skipExitGuard，并按来源携带原页签返回', () => {
@@ -226,7 +228,8 @@ describe('Phase 195：已归档删除恢复，业务中档案不提供删除/撤
     expect(view).toContain('onBatchDelete')
     expect(view).toContain("item.status !== 'archived'")
     expect(view).toContain('批量删除仅支持已归档档案')
-    expect(view).toContain('onBatchPurge')
+    // Phase 274（2026-12-03 用户口径）：「批量永久删除」整体下线，只剩行内单条 onPurge
+    expect(view).not.toContain('批量永久删除')
   })
 })
 describe('Phase 195 ArchiveEntryContent：删除文案统一', () => {

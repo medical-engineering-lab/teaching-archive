@@ -121,6 +121,8 @@ export interface MaintenanceItem {
   current_entry_id?: number | null
   /** Phase 47：项目档案展示用（维护档案为 null）—— 项目名称 / 负责人姓名 / 我在项目里的角色。 */
   project_name?: string | null
+  /** 2026-12-23：材料标题（后端 `MaintenanceItemRead.title`，如「佐证材料」）。 */
+  title?: string | null
   owner_name?: string | null
   member_role?: 'OWNER' | 'CONTRIBUTOR' | null
   /**
@@ -350,6 +352,8 @@ export async function fetchMaintenanceTeachers(params: {
   keyword?: string | null
   page?: number
   page_size?: number
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 }): Promise<Page<MaintenanceTeacherRow>> {
   const response = await http.get<ApiEnvelope<Page<MaintenanceTeacherRow>>>(
     '/statistics/maintenance/teachers',
@@ -785,6 +789,8 @@ export async function listSelfAssignments(params: {
   page?: number
   page_size?: number
   include_archived?: boolean
+  /** Phase 322：`college` 只看院系档案 / `department` 只看教研室档案 / 不传 = 全部 */
+  archive_scope?: 'college' | 'department'
 } = {}): Promise<Page<MaintenanceAssignmentRow>> {
   const response = await http.get<ApiEnvelope<Page<MaintenanceAssignmentRow>>>(
     '/maintenance/self/assignments',

@@ -28,6 +28,11 @@ class Department(Base, TimestampMixin, SoftDeleteMixin, StatusMixin, SortOrderMi
         BigInteger, ForeignKey("department.id", ondelete="RESTRICT"), nullable=True
     )
     type: Mapped[str] = mapped_column(String(20), nullable=False)
+    #: Phase 307（2026-12-04 用户口径）：机构分两类 —— `TEACHING` 教研室 / `FUNCTIONAL` 职能部门；
+    #: 院系节点是 `COLLEGE`。**职能部门维护的是院系档案**，不单独产生部门档案。
+    kind: Mapped[str] = mapped_column(
+        String(20), nullable=False, default="TEACHING", server_default="TEACHING"
+    )
     name: Mapped[str] = mapped_column(String(100), nullable=False)
     code: Mapped[str] = mapped_column(String(50), nullable=False)
     leader_id: Mapped[int | None] = mapped_column(

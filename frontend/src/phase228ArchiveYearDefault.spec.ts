@@ -22,16 +22,26 @@ const files = import.meta.glob('./views/ArchivesView.vue', {
 
 const VIEW = Object.values(files)[0].replace(/\r\n/g, '\n')
 
+/** Phase 246：学年判据抽到了 util，这里也读它一份（`?raw` 与上面同一套写法）。 */
+const utilFiles = import.meta.glob('./utils/currentAcademicYear.ts', {
+  query: '?raw',
+  import: 'default',
+  eager: true,
+}) as Record<string, string>
+const YEAR_UTIL = Object.values(utilFiles)[0].replace(/\r\n/g, '\n')
+
 describe('Phase 228 §1 去掉工具栏「上传档案」', () => {
   it('工具栏不再渲染上传按钮', () => {
     expect(VIEW).not.toContain('type="success" @click="openUpload"')
     expect(VIEW).not.toContain('\n            上传档案\n')
   })
 
-  it('上传弹窗与 openUpload 仍保留（深链 / 教师端还在用）', () => {
+  it('上传弹窗与 openUpload 仍保留（深链还在用）', () => {
     expect(VIEW).toContain('async function openUpload(')
     expect(VIEW).toContain('<AppFormDialog v-model="uploadVisible" title="上传档案"')
-    // `?manual=1` 深链必须还能打开弹窗，否则教师端「手动上传」会变成死按钮
+    // `?manual=1` 深链必须还能打开弹窗。
+    // Phase 244：教师端「手动上传」按钮已按用户裁决摘掉，深链成了唯一入口 ——
+    // 但它仍要能开，否则老书签 / 通知里的链接会静默失效。
     expect(VIEW).toContain("if (value !== '1' && value !== 'true') return")
   })
 })
@@ -45,11 +55,14 @@ describe('Phase 228 §2 默认只看当前学年', () => {
   })
 
   it('当前学年取自 academic_year.is_current，读不到才按日期兜底', () => {
+    // Phase 246：判据挪进 `utils/currentAcademicYear.ts`（工作台指标卡调同一份，避免两页各算一遍）
+    const util = YEAR_UTIL
     expect(VIEW).toContain('listAcademicYears')
-    expect(VIEW).toContain('.find((item) => item.is_current)')
+    expect(util).toContain('item.is_current')
+    expect(util).toContain('export function fallbackAcademicYear')
     expect(VIEW).toContain('function fallbackAcademicYear()')
     // 9 月开学：9 月及以后算本年起，否则上一年
-    expect(VIEW).toContain('now.getMonth() + 1 >= 9 ? now.getFullYear() : now.getFullYear() - 1')
+    expect(util).toContain('now.getMonth() + 1 >= 9 ? now.getFullYear() : now.getFullYear() - 1')
   })
 
   it('首屏先定学年再发列表请求（否则会闪一下全部学年）', () => {

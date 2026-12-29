@@ -19,6 +19,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
 from app.models.archive import Archive
+from app.models.category import ArchiveCategory
 from app.models.enums import ArchiveType
 from app.models.form import ArchiveForm, FormCatalogTopic
 from app.models.maintenance import (
@@ -666,6 +667,19 @@ def _item_stmt(*, user_id: int | None = None, form_id: int | None = None) -> Sel
     return stmt
 
 
+def _visible_category_ids_subquery() -> Select[Any]:
+    """启用中栏目（`status=1` 且未软删）的 id 子查询（2026-12-23 用户口径）。
+
+    用户截图：「T18-4 外聘教师任课情况这个表各个端都隐藏暂时不用」—— 停用栏目
+    （`archive_category.status=0`）下的存量档案/材料不能再出现在教师端「我的档案」
+    与工作台统计里。**不在查询里再写一遍状态值**：子查询即唯一口径。
+    """
+    return select(ArchiveCategory.id).where(
+        ArchiveCategory.deleted_at.is_(None),
+        ArchiveCategory.status == 1,
+    )
+
+
 async def item_page(
     session: AsyncSession,
     *,
@@ -684,6 +698,20 @@ async def item_page(
         # 「我维护中的档案」/工作台汇总，点进去又 404（档案已清）。
         # 需要看/撤销作废时走详情（`item_get`）或管理端入口，不经本列表。
         stmt = stmt.where(MaintenanceItem.status != "cancelled")
+    # 2026-12-23：停用栏目下的存量材料不进「我的档案」/工作台统计。
+    # 维护项没有 category_id，经 archive.category_id 反查；无档案的行（历史孤儿）不拦。
+    visible_category_ids = _visible_category_ids_subquery()
+    category_id_of_item = (
+        select(Archive.category_id)
+        .where(Archive.id == MaintenanceItem.archive_id)
+        .scalar_subquery()
+    )
+    stmt = stmt.where(
+        or_(
+            MaintenanceItem.archive_id.is_(None),
+            category_id_of_item.in_(visible_category_ids),
+        )
+    )
     total = int(
         await session.scalar(select(func.count()).select_from(stmt.subquery()))
     )

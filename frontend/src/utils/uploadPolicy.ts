@@ -18,35 +18,44 @@
  */
 import { fetchUploadPolicy, type UploadEntry, type UploadPolicy } from '@/api/uploads'
 
+/** 缓存键：`entry` 或 `entry:purpose`（purpose 传给后端，见 `fetchUploadPolicy`）。 */
+type UploadPolicyKey = UploadEntry | `${UploadEntry}#${string}`
+
 /** 已成功取到的策略缓存（key = entry）。 */
-const cache = new Map<UploadEntry, UploadPolicy>()
+const cache = new Map<UploadPolicyKey, UploadPolicy>()
 
 /** 进行中的请求（key = entry）—— 并发去重，避免同一入口同一时刻发多个请求。 */
-const inflight = new Map<UploadEntry, Promise<UploadPolicy | null>>()
+const inflight = new Map<UploadPolicyKey, Promise<UploadPolicy | null>>()
 
 /**
  * 取某入口的策略；成功则缓存并返回，失败返回 `null`（= 从宽）。
  *
  * 同 `entry` 并发调用共享同一个 in-flight Promise；成功后后续直接命中缓存。
+ * `purpose` 可选（2026-12-23）：`evidence` = 表29 佐证材料行，只收压缩包，
+ * 策略由后端按 purpose 返回，与 `entry` 分开缓存。
  */
-export function getUploadPolicy(entry: UploadEntry): Promise<UploadPolicy | null> {
-  const hit = cache.get(entry)
+export function getUploadPolicy(
+  entry: UploadEntry,
+  purpose?: string,
+): Promise<UploadPolicy | null> {
+  const key: UploadPolicyKey = purpose ? `${entry}#${purpose}` : entry
+  const hit = cache.get(key)
   if (hit) return Promise.resolve(hit)
 
-  const pending = inflight.get(entry)
+  const pending = inflight.get(key)
   if (pending) return pending
 
-  const task = fetchUploadPolicy(entry)
+  const task = fetchUploadPolicy(entry, purpose as never)
     .then((policy) => {
-      cache.set(entry, policy)
+      cache.set(key, policy)
       return policy as UploadPolicy | null
     })
     .catch(() => null) // 取失败 = 从宽：不缓存、返回 null
 
-  inflight.set(entry, task)
+  inflight.set(key, task)
   // 无论成败都清掉 in-flight 占位（失败不缓存 → 下次会重新尝试）
   task.finally(() => {
-    inflight.delete(entry)
+    inflight.delete(key)
   })
   return task
 }

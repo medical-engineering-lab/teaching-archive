@@ -2,6 +2,12 @@
 # 重启后端（代码就在 /mnt/h/档案/backend，无需同步）：kill 旧 uvicorn → 重新拉起 → 等健康
 set -uo pipefail
 STORE=/mnt/h/档案
+# Phase 251：重启后端同样要清洗 PATH（否则新起的 uvicorn 又带着 Windows PATH，
+# 一次 docx→pdf 又是 60 秒）。原因见 scripts/lib/clean_path.sh
+# shellcheck source=lib/clean_path.sh
+source "$STORE/scripts/lib/clean_path.sh"
+tams_clean_path
+printf 'PATH 已清洗：含 /mnt 条目 %s 个\n' "$(printf '%s' "$PATH" | tr ':' '\n' | grep -c '^/mnt/' || true)"
 # shellcheck disable=SC1091
 source "$STORE/.wsl_env"
 export PYTHONPATH="$STORE/backend"

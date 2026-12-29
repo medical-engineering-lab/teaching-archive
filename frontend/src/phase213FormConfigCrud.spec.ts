@@ -8,6 +8,8 @@
  * ① 管哪些字段  表号 / 表名 / 结构类型 三项都可改（表号也放开）
  * ② 删除怎么算  **软删**（status=0）—— 表格被档案引用，硬删会让历史档案指向空记录
  * ③ 给谁        院系（学院）管理员 + 超级管理员；教研室管理员仍只读
+ *                **2026-12-01 更新**：教研室连只读页面也撤了（用户裁决「去掉教研室主任的表格配置功能」），
+ *                见 `phase243DepartmentNoFormConfig.spec.ts`
  * ```
  *
  * 这一批同时动了后端（`form:manage` 权限码 + 三个端点）与前端（菜单名 / 页签名 / 弹窗 / 按钮），
@@ -27,9 +29,9 @@ const VIEW = source('./views/ConfigCenterView.vue')
 const API = source('./api/forms.ts')
 
 describe('Phase 213 §1 命名：菜单与页签都叫「表格配置」', () => {
-  it('教研室管理员与学院管理员的侧栏项都改了', () => {
+  it('只剩学院管理员的侧栏项（教研室 2026-12-01 已撤）', () => {
     const hits = MENU.match(/title: '表格配置', index: '\/config-center'/g) ?? []
-    expect(hits).toHaveLength(2)
+    expect(hits).toHaveLength(1)
     expect(MENU).not.toContain('表格库与配置')
   })
 
@@ -61,7 +63,9 @@ describe('Phase 213 §2 权限边界：只有 form:manage 能改', () => {
   it('主题改为栏目自动带出，界面不再有逐表勾选入口（2026-11-19 用户裁定）', () => {
     // 原判据（`canEditTopics` + `openTopicDialog`）已下线：主题 = 表所在栏目的顶层分类
     expect(VIEW).not.toContain('openTopicDialog')
-    expect(VIEW).not.toContain("hasPermission('archive_category:update')")
+    // 2026-12-03（Phase 295）：「条目名称/填报类型」的编辑入口合法地用到了
+    // `archive_category:update`，所以这条断言改成只钉"没有逐表勾主题"的入口。
+    expect(VIEW).not.toContain('编辑主题')
     // 列表里改为显示只读的「主题」列
     expect(VIEW).toContain('label="主题"')
     expect(VIEW).toContain('topicLabelOf(row)')

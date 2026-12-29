@@ -39,14 +39,20 @@ def _read(relative: str) -> str:
 # 1) 模板文件本身
 # --------------------------------------------------------------------------- #
 def test_template_dir_has_one_file_per_item_minus_t39() -> None:
-    """80 份模板 = 81 个条目 - T39（教学任务书，源文档里没有独立物理表）。"""
+    """82 份模板 = 82 个条目 - T39（教学任务书，无独立物理表）+ 历史遗留 T02.docx。
+
+    2026-12-23：T02 拆成 T02-1 学院负责人 + T02-2 教研室负责人（两张表同模板），
+    新增 T02-1.docx / T02-2.docx，旧 T02.docx 保留（历史遗留）。
+    """
     files = sorted(TEMPLATE_DIR.glob("*.docx"))
-    assert len(files) == 80, f"模板数 {len(files)}，应为 80"
+    assert len(files) == 82, f"模板数 {len(files)}，应为 82"
 
 
 def test_every_catalog_code_except_t39_has_template() -> None:
     expected = {code for code in CATEGORY_ENTRY_MODES if code != "T39"}
-    assert category_template_service.available_codes() == expected
+    # 2026-12-23：T02 拆成 T02-1/T02-2 后，旧 T02.docx 仍留在磁盘（历史遗留，不删除，
+    # 避免误删历史档案的模板引用）→ available_codes 比 expected 多一个 T02。
+    assert category_template_service.available_codes() == expected | {"T02"}
 
 
 def test_t39_is_the_only_missing_one() -> None:

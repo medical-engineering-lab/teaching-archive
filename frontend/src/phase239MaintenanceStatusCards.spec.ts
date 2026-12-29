@@ -9,6 +9,7 @@
  * > 在下面看到对应的档案
  *
  * 教师端的处置（AskUserQuestion 用户选）：**保留原有四个状态页签，只去掉类型筛选**。
+ * （Phase 244 用户再次裁决：四个页签合成一个「我的档案」+ 四张状态卡 —— 见下方同名用例。）
  *
  * 可证伪：把页签文案改回「我维护的档案」、把「配置我的维护档案」按钮加回来、
  * 把 `ArchiveTypeFilter` 放回两个面板，本文件都会红。
@@ -72,12 +73,17 @@ describe('Phase 239 · 去掉「配置我的维护档案」与类型选项', () 
     }
   })
 
-  it('教师端四个状态页签原样保留（用户选择「保留页签」）', () => {
+  it('教师端改成四张状态卡（Phase 244 用户裁决：四个页签合成一个「我的档案」）', () => {
     for (const tab of ['assigned', 'pending', 'submitted', 'archived']) {
-      expect(TEACHER).toContain(`<el-tab-pane name="${tab}">`)
+      expect(TEACHER).not.toContain(`<el-tab-pane name="${tab}">`)
     }
-    // 类型分组标题还在（列表内的组织方式，不是筛选按钮）
-    expect(TEACHER).toContain('type-group-title')
+    // 状态卡替代表达同一件事，「保留页签」的诉求由四张卡满足
+    for (const label of ['应报', '待填报', '审核中', '已归档']) {
+      expect(TEACHER).toContain(`label: '${label}'`)
+    }
+    // 列表内的组织方式改成按学年分组（类型分组标题随四页签一起下线）
+    expect(TEACHER).not.toContain('type-group-title')
+    expect(TEACHER).toContain('year-group__title')
   })
 })
 

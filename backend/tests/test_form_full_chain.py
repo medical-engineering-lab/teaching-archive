@@ -42,7 +42,7 @@ REPRESENTATIVES: dict[str, str] = {
     "semester_table": "18-1",  # 教师任课情况
     "matrix": "19",  # 授课情况汇总（双矩阵 + 自动计算）
     "composite": "77",  # 图书资料（多区块：双矩阵 + textarea）
-    # attachment 见 test_attachment_*；79-1 的 content 为平铺字段 + 附件字段
+    # attachment 见 test_attachment_*；79-1 是「行表 + 附件字段」（Phase 258 起从 composite 转 repeating）
     "attachment": "79-1",
 }
 
@@ -143,7 +143,7 @@ def _row_table_hint(form_no: str) -> str:
         ("18-1", str(FormType.SEMESTER_TABLE)),
         ("19", str(FormType.MATRIX)),
         ("77", str(FormType.COMPOSITE)),
-        ("79-1", str(FormType.COMPOSITE)),
+        ("79-1", str(FormType.REPEATING)),
     ],
 )
 def test_full_chain_config_to_pdf(form_no: str, form_type: str) -> None:
@@ -333,10 +333,11 @@ def test_material_whitelist_reads_global_config() -> None:
     # 不传白名单时的兜底口径 = 全局默认（与 `resolve_allowed_extensions` 同源）
     assert form_attachment_service.validate_upload("动图.gif", 10) is None
     assert form_attachment_service.validate_upload("virus.exe", 10) is not None
-    # 20MB 上限保留（Q2）
-    assert form_attachment_service.validate_upload("a.pdf", 20 * 1024 * 1024) is None
+    # 2026-12-23 用户口径「上传文件大小限制为 50M」—— 上限由 20MB 放宽到 50MB
+    assert form_attachment_service.MAX_ATTACHMENT_BYTES == 50 * 1024 * 1024
+    assert form_attachment_service.validate_upload("a.pdf", 50 * 1024 * 1024) is None
     assert (
-        form_attachment_service.validate_upload("a.pdf", 20 * 1024 * 1024 + 1) is not None
+        form_attachment_service.validate_upload("a.pdf", 50 * 1024 * 1024 + 1) is not None
     )
 
 

@@ -142,6 +142,8 @@ async def list_operation_logs(
     start_time: dt.datetime | None = None,
     end_time: dt.datetime | None = None,
     request_id: str | None = None,
+    sort_by: str = "id",
+    sort_order: str = "desc",
 ) -> tuple[list[dict[str, Any]], int]:
     _validate_time_range(start_time, end_time)
     filters = _operation_filters(
@@ -157,7 +159,7 @@ async def list_operation_logs(
     )
     total = await log_repository.count_operations(session, filters)
     logs = await log_repository.search_operations(
-        session, filters, page=page, page_size=page_size
+        session, filters, page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order
     )
     return [_operation_row(log) for log in logs], total
 
@@ -184,6 +186,8 @@ async def list_login_logs(
     result: str | None = None,
     start_time: dt.datetime | None = None,
     end_time: dt.datetime | None = None,
+    sort_by: str = "id",
+    sort_order: str = "desc",
 ) -> tuple[list[dict[str, Any]], int]:
     _validate_time_range(start_time, end_time)
     filters = _login_filters(
@@ -194,7 +198,9 @@ async def list_login_logs(
         end_time=end_time,
     )
     total = await log_repository.count_logins(session, filters)
-    logs = await log_repository.search_logins(session, filters, page=page, page_size=page_size)
+    logs = await log_repository.search_logins(
+        session, filters, page=page, page_size=page_size, sort_by=sort_by, sort_order=sort_order
+    )
     return [_login_row(log) for log in logs], total
 
 

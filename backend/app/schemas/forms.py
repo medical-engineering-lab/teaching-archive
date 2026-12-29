@@ -78,6 +78,22 @@ class FormDetailRead(FormRead):
 # --------------------------------------------------------------------------- #
 
 
+class FormFieldInput(BaseModel):
+    """字段定义（改表结构时提交）。`key` 留空会按序号生成 `f1..fn`。"""
+
+    key: str | None = Field(default=None, max_length=50)
+    label: str = Field(min_length=1, max_length=100)
+    field_type: FormFieldType = FormFieldType.TEXT
+    required: bool = False
+    options: dict | None = None
+
+
+class FormFieldsUpdate(BaseModel):
+    """整表字段覆盖（Phase 294）：**每次保存生成一个新版本**，旧版本与旧数据不动。"""
+
+    fields: list[FormFieldInput] = Field(default_factory=list)
+
+
 class FormCreate(BaseModel):
     """新增表格定义。
 
@@ -91,6 +107,9 @@ class FormCreate(BaseModel):
     name: str = Field(min_length=1, max_length=100, description="表名")
     form_type: FormType = FormType.REPEATING
     form_frequency: str = Field(default="annual", max_length=20)
+    #: Phase 291：建表时就挂到某个档案条目（栏目）。不传 = 未归类
+    #: （之前从界面建的表都落在「未归类」，文件上传类条目更是完全没入口）
+    category_id: int | None = Field(default=None, ge=1)
 
 
 class FormUpdate(BaseModel):

@@ -243,7 +243,8 @@ describe('红点账本归 TaskCenterView（子组件只报数）', () => {
     }
     // `teacher-pending` 只属于教师端（TeacherArchiveTabs 自己记账），任务中心不出现
     expect(TASK_CENTER).not.toContain("'teacher-pending'")
-    expect(SRC('components/TeacherArchiveTabs.vue')).toContain("const NEW_KEY = 'teacher-pending' as const")
+    // Phase 244：教师端页签合并成「我的档案」，没有页签可点灯 → 这个 key 与红点账本一起下线
+    expect(SRC('components/TeacherArchiveTabs.vue')).not.toContain("'teacher-pending'")
     expect(TASK_CENTER).not.toContain('project-mine')
     expect(BOARD).not.toContain('project-mine')
     expect(SRC('utils/newBadge.ts')).not.toContain("'project-mine'")

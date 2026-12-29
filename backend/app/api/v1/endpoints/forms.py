@@ -36,6 +36,7 @@ from app.schemas.forms import (
     DraftSaveResult,
     FormCreate,
     FormDetailRead,
+    FormFieldsUpdate,
     FormInstanceRead,
     FormRead,
     FormTopicRead,
@@ -517,6 +518,60 @@ async def empty_form_pdf(
     )
 
 
+@router.put(
+    "/archive-forms/{form_id}/fields",
+    response_model=ApiResponse[FormDetailRead],
+    summary="修改表格字段（生成新版本）",
+    description=(
+        "Phase 294（2026-12-03 用户口径）：「如何修改表格，如表39」。\n\n"
+        "整表字段覆盖，**每次保存生成一个新版本**（`version_no+1`）：\n"
+        "旧版本与已填报的数据完全不动，新填报走新结构。"
+    ),
+)
+async def replace_form_fields(
+    form_id: int,
+    payload: FormFieldsUpdate,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_manage_checker),
+) -> dict:
+    data = await form_service.replace_fields(
+        session,
+        principal=principal,
+        form_id=form_id,
+        payload=payload,
+        meta=request_meta(request.scope),
+    )
+    await session.commit()
+    return success(data.model_dump())
+
+
+@router.delete(
+    "/archive-forms/{form_id}/purge",
+    response_model=ApiResponse[None],
+    summary="物理删除表格（仅未被引用时）",
+    description=(
+        "Phase 290（2026-12-03 用户口径）：「在表格配置中应该有对表格的增删改功能」。\n\n"
+        "**停用**只是软删；这里是真删：删除表 + 全部版本 + 字段。\n"
+        "被材料 / 填报实例 / 分配引用过的一律 409，提示改用「停用」（避免历史档案指向空记录）。"
+    ),
+)
+async def purge_form(
+    form_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_form_manage_checker),
+) -> dict:
+    await form_service.purge_form(
+        session,
+        principal=principal,
+        form_id=form_id,
+        meta=request_meta(request.scope),
+    )
+    await session.commit()
+    return success(None)
+
+
 @router.get(
     "/archive-forms/{form_id}",
     response_model=ApiResponse[FormDetailRead],
@@ -634,3 +689,77 @@ async def get_field_attachment_file(
             "X-Original-Filename": quote(row.file_name),
         },
     )
+
+
+@router.post(
+    "/archive-forms/instances/{instance_id}/import-word",
+    response_model=ApiResponse[dict],
+    summary="从 Word 导入重复表行",
+    description=(
+        "2026-12-21：上传 .docx，按表头匹配表单字段 label，把 Word 表格解析成 "
+        "`content.rows` 的行对象。**只解析不写库**（前端确认后并入内容，仍走「保存草稿」）。"
+        "仅可编辑状态允许；行数上限由保存侧 `MAX_ROWS` 统一约束。"
+    ),
+)
+async def import_word_rows(
+    instance_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    from app.services import form_word_import_service
+
+    view = await form_service.get_instance(
+        session, principal=principal, instance_id=int(instance_id)
+    )
+    if not view.editable:
+        raise bad_request("当前状态不可编辑，不能导入内容", ErrorCode.INVALID_PARAMETER)
+    form_data = await request.form()
+    upload = form_data.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise bad_request("缺少文件（multipart 字段名 file）", ErrorCode.INVALID_PARAMETER)
+    data: bytes = await upload.read()
+    try:
+        result = form_word_import_service.parse_word_rows(
+            data, fields=[field.model_dump() for field in view.fields]
+        )
+    except form_word_import_service.WordImportError as exc:
+        raise bad_request(str(exc), ErrorCode.INVALID_PARAMETER) from exc
+    return success(result)
+
+
+@router.post(
+    "/archive-forms/instances/{instance_id}/import-pdf",
+    response_model=ApiResponse[dict],
+    summary="从 PDF 导入重复表行",
+    description=(
+        "2026-12-22：上传文字版 .pdf，按表头匹配表单字段 label，把 PDF 表格解析成 "
+        "`content.rows` 的行对象。**只解析不写库**（前端确认后并入内容，仍走「保存草稿」）。"
+        "仅可编辑状态允许；扫描件 PDF 不支持。"
+    ),
+)
+async def import_pdf_rows(
+    instance_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(get_current_principal),
+) -> dict:
+    from app.services import form_word_import_service
+
+    view = await form_service.get_instance(
+        session, principal=principal, instance_id=int(instance_id)
+    )
+    if not view.editable:
+        raise bad_request("当前状态不可编辑，不能导入内容", ErrorCode.INVALID_PARAMETER)
+    form_data = await request.form()
+    upload = form_data.get("file")
+    if upload is None or not hasattr(upload, "read"):
+        raise bad_request("缺少文件（multipart 字段名 file）", ErrorCode.INVALID_PARAMETER)
+    data: bytes = await upload.read()
+    try:
+        result = form_word_import_service.parse_pdf_rows(
+            data, fields=[field.model_dump() for field in view.fields]
+        )
+    except form_word_import_service.WordImportError as exc:
+        raise bad_request(str(exc), ErrorCode.INVALID_PARAMETER) from exc
+    return success(result)

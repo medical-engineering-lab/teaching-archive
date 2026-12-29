@@ -119,9 +119,15 @@ import {
   type ArchiveEntryDetail,
 } from '@/api/archiveEntries'
 import { createVersionPreviewTicket } from '@/api/files'
+import { aggregateDepartments, copyPreviousYearArchive } from '@/api/archives'
 import { downloadCategoryTemplate } from '@/api/business'
 import { saveBlob } from '@/utils/download'
-import { downloadFormPdfRendered, fetchFormPdfBlob } from '@/api/forms'
+import {
+  downloadFormPdfRendered,
+  fetchFormPdfBlob,
+  getFormInstance,
+  type FormInstance,
+} from '@/api/forms'
 import { ensureArchiveForItem, listProjectMembers, type ProjectMember } from '@/api/maintenance'
 import { readonlyHint } from '@/utils/formReadonlyReason'
 import { attachmentUploadError } from '@/utils/attachment'
@@ -131,6 +137,10 @@ import type { ArchiveEntrySummary } from '@/utils/archiveActions'
 import { usePdfPreview } from '@/composables/usePdfPreview'
 import { notifyError, notifyWarning } from '@/utils/notify'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import MaterialContentTable from '@/components/MaterialContentTable.vue'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
+import { useClientTableSort } from '@/composables/useTableSort'
 
 /** Phase 156：预览统一走全局弹窗（`MainLayout` 挂的唯一实例）。 */
 const pdfPreview = usePdfPreview()
@@ -139,6 +149,9 @@ const props = withDefaults(
   defineProps<{
     archiveId: number | null
     entryId?: number | null
+    /** 档案归属（Phase 273）：`departmentId === collegeId` ⇒ 院系级档案，才谈得上"汇总教研室"。 */
+    collegeId?: number | null
+    departmentId?: number | null
     /** 外部刷新信号：值变化即重载（详情抽屉的实时刷新走这里）。 */
     refreshToken?: number
     /**
@@ -254,6 +267,34 @@ const emit = defineEmits<{
 const loading = ref(false)
 const entries = ref<ArchiveEntry[]>([])
 const activeEntryId = ref<number | null>(null)
+
+/**
+ * Phase 256：**当前选中材料**的填报实例（含 fields / content）——
+ * 材料清单下方那张「填入的信息 + 佐证材料」表就靠它，不用进填报页也不用等 PDF 渲染。
+ */
+const activeInstance = ref<FormInstance | null>(null)
+const activeInstanceLoading = ref(false)
+
+/** 当前选中材料（模板里取名字用）。 */
+const activeEntry = computed(() => entries.value.find((e) => e.entry_id === activeEntryId.value) ?? null)
+
+/** 有表材料才有实例；文件材料（form_instance_id 为空）不拉。 */
+async function loadActiveInstance(entryId: number | null): Promise<void> {
+  activeInstance.value = null
+  if (entryId === null) return
+  const entry = entries.value.find((e) => e.entry_id === entryId)
+  const instanceId = entry?.form_instance_id
+  if (!instanceId) return
+  activeInstanceLoading.value = true
+  try {
+    activeInstance.value = await getFormInstance(Number(instanceId))
+  } catch {
+    // 取不到内容不该把材料清单搞挂：退回"暂无内容"提示
+    activeInstance.value = null
+  } finally {
+    activeInstanceLoading.value = false
+  }
+}
 /** 当前选中材料的详情（顶部主操作条与只读提示要用；**列表行自有数据更全**）。 */
 const detail = ref<ArchiveEntryDetail | null>(null)
 
@@ -338,6 +379,44 @@ const displayEntries = computed<ArchiveEntry[]>(() => {
   })
 })
 
+/* 材料列表分页（Phase 264）：每页 20 行，与全站同一套 TablePager。
+   Phase 348：列头排序 + 关键字筛选作用于 displayEntries（全量），再分页切片。 */
+const listKeyword = ref('')
+const { onSortChange: onEntrySortChange, sortedRows: sortedDisplayEntries } =
+  useClientTableSort<ArchiveEntry>(displayEntries, {
+    sortKeyOf: (prop) => {
+      if (prop === 'material_name') return (row) => materialName(row)
+      if (prop === 'submitted_by_name') return (row) => row.submitted_by_name ?? row.user_name ?? ''
+      if (prop === 'current_revision_no') return (row) => row.current_revision_no
+      return undefined
+    },
+  })
+const filteredDisplayEntries = computed(() => {
+  const kw = listKeyword.value.trim().toLowerCase()
+  const base = sortedDisplayEntries.value
+  if (!kw) return base
+  return base.filter((row) =>
+    [materialName(row), row.entry_no, row.submitted_by_name, row.user_name]
+      .filter(Boolean)
+      .some((value) => String(value).toLowerCase().includes(kw)),
+  )
+})
+const listPage = ref(1)
+const { pageSize: listPageSize } = useTablePageSize()
+const pageEntries = computed(() =>
+  slicePage(filteredDisplayEntries.value, listPage.value, listPageSize.value),
+)
+watch(listKeyword, () => {
+  listPage.value = 1
+})
+watch(
+  () => filteredDisplayEntries.value.length,
+  (total) => {
+    listPage.value = clampPage(listPage.value, total, listPageSize.value)
+  },
+)
+
+
 /**
  * 空表提示语。
  *
@@ -393,11 +472,30 @@ function showMemberTag(row: ArchiveEntry): boolean {
 /** 材料链上传策略（后端下发）；取不到 = null → 预检不判扩展名（从宽）。 */
 const materialPolicy = ref<Awaited<ReturnType<typeof getUploadPolicy>>>(null)
 
+/** 2026-12-23：表29「佐证材料」行专用策略（只收 zip / rar / 7z），按 purpose=evidence 取。 */
+const evidencePolicy = ref<Awaited<ReturnType<typeof getUploadPolicy>>>(null)
+
 /** 预取材料链上传策略（挂载即取一次；失败从宽）。 */
 function prefetchMaterialPolicy(): void {
   void getUploadPolicy('material').then((p) => {
     materialPolicy.value = p
   })
+  void getUploadPolicy('material', 'evidence').then((p) => {
+    evidencePolicy.value = p
+  })
+}
+
+/**
+ * 2026-12-23：该行是否表29 的「佐证材料」行（后端 `entry_purpose='evidence'` 下发）。
+ * 佐证行：上传入口只收压缩包（zip/rar/7z），且上传后可下载。
+ */
+function isEvidenceRow(row: ArchiveEntry): boolean {
+  return row.entry_purpose === 'evidence'
+}
+
+/** 某行「上传文件」用的上传策略（佐证行 → 压缩包策略；其余 → 材料链策略）。 */
+function uploadPolicyFor(row: ArchiveEntry): Awaited<ReturnType<typeof getUploadPolicy>> {
+  return isEvidenceRow(row) ? evidencePolicy.value : materialPolicy.value
 }
 
 /* --------------------- 历史（Phase 108：行内块删除，「历史记录」页签承载） --------------------- */
@@ -495,6 +593,8 @@ async function loadEntries(): Promise<void> {
 
 async function selectEntry(entryId: number): Promise<void> {
   activeEntryId.value = entryId
+  // Phase 256：切换材料时同步换下方那张「填入的信息 + 佐证材料」表
+  void loadActiveInstance(entryId)
   loading.value = true
   try {
     // Phase 74：附件数改由**列表行** `attachment_count` 承载（展开行显示），
@@ -663,7 +763,11 @@ async function onDeleteRow(row: ArchiveEntry): Promise<void> {
   }
   try {
     const result = await deleteArchiveEntry(row.entry_id)
-    if (result.submitted) {
+    if (result.cleared) {
+      // 2026-12-22：仅附件型档案只剩一份文件材料 → 清空已上传文件，材料行保留
+      // Phase 161 契约禁止出现「重新上传文件」字样（已有文件不提供重新上传入口），此处改成「可上传文件」
+      ElMessage.success('已清空该材料的上传内容，可上传文件')
+    } else if (result.submitted) {
       // 兼容旧后端（Phase 102 §3.2）：登记即送审
       ElMessage.success('删除已提交，等待审核')
     } else if (result.pending) {
@@ -692,6 +796,7 @@ async function onDeleteRow(row: ArchiveEntry): Promise<void> {
       if (next) await selectEntry(next)
       else {
         activeEntryId.value = null
+        activeInstance.value = null
         detail.value = null
         emitSummary()
       }
@@ -721,10 +826,25 @@ function isFileMaterial(row: ArchiveEntry): boolean {
   return row.form_id === null && row.form_instance_id === null
 }
 
+/**
+ * **还没上传过文件的**文件材料（上传类栏目刚铺出来就是这形态，见 Phase 246 §4）。
+ *
+ * 这种行只有「上传文件」和「删除」是有意义的：
+ * - 「修改」进的是在线表格，它压根没有表 → 以前会弹「该材料未绑定表格，无法编辑内容」，
+ *   把「你点错了按钮」说成「数据坏了」（用户 2026-12-02 截图反馈）；
+ * - 「下载」拿不到任何文件（后端 `downloadMaterialFile` 会报「还没有上传文件」）。
+ */
+function isEmptyFileMaterial(row: ArchiveEntry): boolean {
+  return isFileMaterial(row) && (row.attachment_count ?? 0) === 0
+}
+
 /** 程序化打开隐藏的原生 file input（替换正文文件用）。 */
 function triggerReplaceFile(row: ArchiveEntry): void {
   const input = document.createElement('input')
   input.type = 'file'
+  // 2026-12-23：佐证行按压缩包清单过滤（选择器软提示，最终仍由后端校验）。
+  const accept = uploadPolicyFor(row)?.allowed_extensions
+  if (accept?.length) input.accept = accept.join(',')
   input.onchange = () => {
     const file = input.files?.[0]
     if (file) void onReplaceFile(row, file)
@@ -740,10 +860,12 @@ function triggerReplaceFile(row: ArchiveEntry): void {
  * 材料还没有文件时同一入口也成立（按钮文案渲染为「上传文件」）。
  */
 async function onReplaceFile(row: ArchiveEntry, file: File): Promise<void> {
+  const policy = uploadPolicyFor(row)
   const precheck = attachmentUploadError(
     file.name,
     file.size,
-    materialPolicy.value?.allowed_extensions,
+    policy?.allowed_extensions,
+    policy?.max_bytes,
   )
   if (precheck) {
     ElMessage.warning(precheck)
@@ -752,9 +874,11 @@ async function onReplaceFile(row: ArchiveEntry, file: File): Promise<void> {
   replacingEntryId.value = row.entry_id
   try {
     const result = await replaceMaterialFile(row.entry_id, file)
-    ElMessage.success(
-      result.revision_no ? `已替换文件（生成 v${result.revision_no}）` : '已替换文件',
-    )
+    // 2026-12-23：上传成功要有明确反馈（用户反馈「教案上传成功与否没有提示」）——
+    // 带上文件名；原来只有一句「已替换文件」容易看漏。
+    const action = row.attachment_count === 0 ? '上传成功' : '已替换文件'
+    const suffix = result.revision_no ? `（生成 v${result.revision_no}）` : ''
+    ElMessage.success(`${action}：${file.name}${suffix}`)
     await refreshCurrent()
     emit('changed')
   } catch (err) {
@@ -797,6 +921,101 @@ function openRename(row: ArchiveEntry): void {
  * 改名只改 `title`，不生成 revision、不出 PDF —— 复用 Phase 73 的改名弹窗；
  * Phase 81：无 `can_rename` 能力的行不响应（只展示名字）。
  */
+/* 复制上一年度档案（Phase 266）：整档一次，只补空材料。 */
+const copyingPrevious = ref(false)
+
+/**
+ * 能不能点「复制上一年档案」。
+ *
+ * ⚠️ 判据用**材料行**的 `can_edit`，不是 `detail.can_edit` —— 档案详情接口里
+ * 那个字段根本没下发（实测是 null），拿它当条件按钮永远不出现。
+ * 材料可编辑 = 这个人能往这份档案里写东西，复制才有意义。
+ */
+const canCopyPrevious = computed(() => entries.value.some((entry) => entry.can_edit))
+
+/** 第一份材料 —— 「复制上一年档案」「汇总教研室」都是整档动作，只在它的操作列出现一次。 */
+const firstEntryId = computed(() => displayEntries.value[0]?.entry_id ?? null)
+
+/**
+ * 「汇总教研室档案」（Phase 273）：只有**院系级**档案（归属在学院节点，`department_id === college_id`）
+ * 才有"把下面各教研室的材料汇总上来"这回事；教研室自己的档案不显示。
+ */
+const isCollegeLevelArchive = computed(
+  () =>
+    props.departmentId != null &&
+    props.collegeId != null &&
+    Number(props.departmentId) === Number(props.collegeId),
+)
+const canAggregate = computed(() => isCollegeLevelArchive.value && canCopyPrevious.value)
+const aggregating = ref(false)
+
+async function onAggregateDepartments(): Promise<void> {
+  const archiveId = props.archiveId
+  if (!archiveId) return
+  try {
+    await ElMessageBox.confirm(
+      '将把本院各教研室「同一栏目、同一学年」已填好的内容与文件，追加到本档案里。' +
+        '已有内容不会被覆盖，已经汇总过的教研室不会重复插入。',
+      '汇总教研室档案',
+      { type: 'info', confirmButtonText: '开始汇总' },
+    )
+  } catch {
+    return
+  }
+  aggregating.value = true
+  try {
+    const result = await aggregateDepartments(archiveId)
+    if (!result.merged_archives.length) {
+      ElMessage.info(
+        result.source_count
+          ? '各教研室目前还没有可汇总的内容（或都已汇总过）'
+          : '本院还没有其它教研室的同栏目档案',
+      )
+    } else {
+      const parts = [`已汇总 ${result.merged_archives.length} 个教研室`]
+      if (result.merged_rows) parts.push(`新增 ${result.merged_rows} 行内容`)
+      if (result.merged_files) parts.push(`新增 ${result.merged_files} 个文件`)
+      ElMessage.success(parts.join('，'))
+    }
+    await loadEntries()
+    emit('changed')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '汇总失败')
+  } finally {
+    aggregating.value = false
+  }
+}
+
+async function onCopyPreviousYear(): Promise<void> {
+  const archiveId = props.archiveId
+  if (!archiveId) return
+  try {
+    await ElMessageBox.confirm(
+      '将把上一年度同栏目档案里「还空着」的材料内容与文件复制到本档案。' +
+        '已有内容或已有附件的材料会自动跳过，不会覆盖。',
+      '复制上一年档案',
+      { type: 'info', confirmButtonText: '开始复制' },
+    )
+  } catch {
+    return
+  }
+  copyingPrevious.value = true
+  try {
+    const result = await copyPreviousYearArchive(archiveId)
+    const parts = [`已从 ${result.source_year}-${result.source_year + 1} 学年复制 ${result.copied_items} 份材料`]
+    if (result.copied_contents) parts.push(`填报内容 ${result.copied_contents} 份`)
+    if (result.copied_attachments) parts.push(`文件 ${result.copied_attachments} 个`)
+    if (result.skipped_items) parts.push(`跳过 ${result.skipped_items} 份（已有内容）`)
+    ElMessage.success(parts.join('，'))
+    await loadEntries()
+    emit('changed')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '复制上一年档案失败')
+  } finally {
+    copyingPrevious.value = false
+  }
+}
+
 function onMaterialNameClick(row: ArchiveEntry): void {
   // Phase 234：只读态点名字不再开改名弹窗（`can_rename` 图标也不会渲染）。
   if (isReadonly.value || !row.can_rename) return
@@ -833,7 +1052,13 @@ async function onEditContentRow(row: ArchiveEntry): Promise<void> {
   let instanceId = row.form_instance_id
   if (!instanceId) {
     if (!row.form_id) {
-      ElMessage.warning('该材料未绑定表格，无法编辑内容')
+      // 正常路径上「修改」按钮对文件材料已隐藏（见 `isEmptyFileMaterial`），
+      // 走到这里只可能是历史/异常入口 —— 文案给出**下一步动作**，别说成数据坏了。
+      ElMessage.warning(
+        isFileMaterial(row)
+          ? '这是文件材料（上传类栏目），请用同一行的「上传文件」'
+          : '该材料还没有绑定表格，请联系管理员检查栏目配置',
+      )
       return
     }
     try {
@@ -1059,10 +1284,32 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
       class="readonly-alert"
       title="只读查看：档案中心只负责分配人员，填报与修改请由负责人在项目中心完成"
     />
+    <!-- Phase 256 建立 / **Phase 260 上移**：**当前选中材料**的「填入的信息 + 佐证材料」—— 一行一条记录、一列一个字段，
+         佐证字段出文件名（点了内联预览）。材料清单一屏就能核对，不用进填报页等 PDF。
+         Phase 92 §J 的「成员确认状态」已按用户口径**移到概览页签**（见 ArchiveOverviewTab）；
+         Phase 260 用户口径「将当前材料移到上面」：整块从材料表格下方挪到「材料列表」标题之前。 -->
+    <div v-if="activeEntryId !== null" class="material-content-block">
+      <div class="material-content-title">
+        当前材料：{{ activeEntry?.title ?? activeEntry?.entry_no ?? `#${activeEntryId}` }}
+      </div>
+      <MaterialContentTable v-if="activeInstance" :instance="activeInstance" />
+      <p v-else-if="activeInstanceLoading" class="muted-inline">正在读取内容…</p>
+      <p v-else class="muted-inline">
+        该材料为文件材料或还没有填写内容，正文用上方的「预览 / 下载」。
+      </p>
+    </div>
     <!-- Phase 72：材料列表取代年度 radio（不再有学年分组 / 「共 N 个年度」提示） -->
     <div class="material-header">
       <span class="material-title">材料列表</span>
       <div class="material-actions">
+        <!-- Phase 348：材料清单搜索（材料名 / 编号 / 提交人） -->
+        <el-input
+          v-model="listKeyword"
+          clearable
+          size="small"
+          placeholder="搜索材料名 / 编号 / 提交人"
+          style="width: 240px"
+        />
         <!-- Phase 240：`+ 新增材料 ▾` 下拉（含隐藏的 `el-upload`）**整体下线** ——
              用户裁决「功能重复」：材料由系统按任务 / 栏目自动铺，文件上传走行内
              「上传文件」（只对空文件材料出现，原地挂正文、不新建材料）。
@@ -1083,16 +1330,17 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
 
     <el-table
       v-if="entries.length"
-      :data="displayEntries"
+      :data="pageEntries"
       size="small"
       highlight-current-row
       class="material-table"
       @row-click="onRowClick"
+      @sort-change="onEntrySortChange"
     >
 <!-- Phase 75 §2.3：材料名**列可点击改名**（hover 出编辑图标）—— 改名不再占操作列。
            Phase 81：改名入口读 **`can_rename`**（与操作列的 `can_edit` 解耦）—— 归档后改名属
            「编辑类写入」，须先进「修改中」；无能力的行只展示名字（能力位由后端下发）。 -->
-      <el-table-column label="材料名" min-width="180">
+      <el-table-column prop="material_name" label="材料名" min-width="180" sortable="custom">
         <template #default="{ row }">
           <span class="material-name-cell">
             <span
@@ -1141,20 +1389,20 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
           <span v-else>—</span>
         </template>
       </el-table-column>
-      <el-table-column label="编号" min-width="140">
+      <el-table-column prop="entry_no" label="编号" min-width="140" sortable="custom">
         <template #default="{ row }">
           <span v-if="row.entry_no">{{ row.entry_no }}</span>
           <span v-else class="muted-inline">未生成</span>
         </template>
       </el-table-column>
       <!-- Phase 91 §2.3.3：未提交时该列显示归属人（后端回落），列头明示两种语义。 -->
-      <el-table-column label="提交人 / 归属人" min-width="120">
+      <el-table-column prop="submitted_by_name" label="提交人 / 归属人" min-width="120" sortable="custom">
         <template #default="{ row }">
           <span v-if="row.submitted_by_name">{{ row.submitted_by_name }}</span>
           <span v-else class="muted-inline">未提交</span>
         </template>
       </el-table-column>
-      <el-table-column label="提交时间" width="150">
+      <el-table-column prop="submitted_at" label="提交时间" width="150" sortable="custom">
         <template #default="{ row }">
           <!-- Phase 108：原展开行①块的「提交次数」并入本列 tooltip -->
           <el-tooltip
@@ -1170,7 +1418,7 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
       <!-- Phase 108：**内容版本**（`archive_revision`）—— 与**文件版本**（`archive_version`，
            Phase 197 起只在「历史记录」页签的对比 / 管理入口出现）**语义不同**，列名必须能区分。
            tooltip 附原①块的「最后保存」。 -->
-      <el-table-column label="内容版本" width="130">
+      <el-table-column prop="current_revision_no" label="内容版本" width="130" sortable="custom">
         <template #default="{ row }">
           <el-tooltip
             v-if="row.current_revision_no"
@@ -1183,7 +1431,7 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
         </template>
       </el-table-column>
       <!-- Phase 108：截止（原展开行①块） -->
-      <el-table-column label="截止" width="120">
+      <el-table-column prop="deadline" label="截止" width="120" sortable="custom">
         <template #default="{ row }">
           <span v-if="row.deadline">{{ row.deadline }}</span>
           <span v-else class="muted-inline">未设截止</span>
@@ -1193,11 +1441,16 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
            修改（进填报页改内容）· 预览（Phase 78 §2.2：有 PDF **内联预览**，无 PDF 只读预览）·
            下载 · 删除。**「附件」已随附件挂载整体下线**（文件材料的正文由「预览 / 下载」直接读取）；
            文件材料只有**空材料**多一个「上传文件」；已有文件不再提供替换入口（Phase 161：避免绕过审核）。 -->
-      <el-table-column label="操作" width="320" align="center">
+      <!-- 2026-12-23：表29 佐证行出现「下载 + 更换压缩包」两个按钮 → 操作列放宽到 480 -->
+      <el-table-column label="操作" width="480" align="center">
         <template #default="{ row }">
           <div class="row-actions">
+            <!-- Phase 246：**文件材料不显示「修改」** —— 它没有在线表格，
+                 点了只会弹「该材料未绑定表格」；内容走同一行的「上传文件」。
+                 `isFileMaterial` 而非 `form_id === null`：历史手工建档（有实例无表）
+                 仍是在线表格材料，必须保留「修改」。 -->
             <el-button
-              v-if="row.can_edit && !isReadonly"
+              v-if="row.can_edit && !isReadonly && !isFileMaterial(row)"
               link
               type="primary"
               size="small"
@@ -1229,8 +1482,10 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
             >
               上传文件
             </el-button>
+            <!-- Phase 246：空文件材料没有可下载的东西（后端会报「还没有上传文件」），
+                 先上传再说 —— 否则这又是一个点进去必报错的死按钮。 -->
             <el-button
-              v-if="canDownloadRow(row)"
+              v-if="canDownloadRow(row) && !isEmptyFileMaterial(row)"
               link
               type="primary"
               size="small"
@@ -1240,11 +1495,35 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
             >
               下载
             </el-button>
+            <!-- 2026-12-23：表29「佐证材料」行（压缩包）—— 可上传状态下多一个「更换压缩包」，
+                 可随时换新的佐证压缩包（旧文件软删、生成新版本）。其它行不显示。 -->
+            <el-button
+              v-if="isEvidenceRow(row) && isFileMaterial(row) && row.can_edit && row.attachment_count > 0 && !isReadonly"
+              link
+              type="primary"
+              size="small"
+              :loading="replacingEntryId === row.entry_id"
+              :disabled="replacingEntryId === row.entry_id"
+              @click.stop="triggerReplaceFile(row)"
+            >
+              更换压缩包
+            </el-button>
             <!-- Phase 154：**「附件」按钮已下线**；文件材料的正文走本行的「预览 / 下载」 -->
             <!-- Phase 197：版本对比 / 逐版本下载 / 删除 / 转换重试**不在本页签**，
                  统一在「历史记录」页签的材料组入口。 -->
             <!-- Phase 97 §4.1：删除按钮**只读**行内 delete_mode（direct / review 渲染，deny 不渲染）；
                  Phase 195：review / direct 都显示「删除」 -->
+            <!-- Phase 273（用户口径「删除功能之前增加一个汇总」）：整档动作，只在第一行出现 -->
+            <el-button
+              v-if="canAggregate && !isReadonly && row.entry_id === firstEntryId"
+              link
+              type="primary"
+              size="small"
+              :loading="aggregating"
+              @click.stop="onAggregateDepartments"
+            >
+              汇总
+            </el-button>
             <el-button
               v-if="canDeleteRow(row) && !isReadonly"
               link
@@ -1255,11 +1534,32 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
               删除
             </el-button>
 
+            <!-- Phase 267（用户口径「复制上一年档案应该与预览、下载、删除在一行」）：
+                 从「材料列表」标题行挪进操作列。它是**整档**动作，所以只在**第一行**出现 ——
+                 每一行都挂一遍等于同一件事重复 N 遍。 -->
+            <el-button
+              v-if="canCopyPrevious && !isReadonly && row.entry_id === firstEntryId"
+              link
+              type="warning"
+              size="small"
+              :loading="copyingPrevious"
+              @click.stop="onCopyPreviousYear"
+            >
+              复制上一年档案
+            </el-button>
+
           </div>
         </template>
       </el-table-column>
     </el-table>
+    <!-- ⚠️ 分页条必须放在 `v-if / v-else` 这一对**之后**：夹在中间会让 `v-else`
+         找不到相邻的 `v-if`，整个 SFC 编译失败（Phase 264 踩过）。 -->
     <el-empty v-else :description="emptyDescription" />
+    <TablePager
+      v-if="entries.length"
+      v-model:page="listPage"
+      :total="filteredDisplayEntries.length"
+    />
 
     <!-- 只读原因：后端 `readonly_reason` 下发，前端只渲染（Phase 71/72 口径）。
          Phase 74 §3.3：材料摘要区四块（`.entry-meta` / `.entry-actions` /
@@ -1269,35 +1569,6 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
       {{ readonlyHintText }}
     </div>
 
-    <!-- Phase 92 §J：项目档案（**有表 / 无表都**）在材料清单下方显示「成员确认状态」——
-         纯展示、无操作按钮；维护档案不渲染（`isProjectArchive` 为假）。
-         Phase 105 §四.6：档案**已归档 / 已作废**后整块不渲染（确认阶段已过，不再显示「未确认」）。 -->
-    <div
-      v-if="isProjectArchive && projectMembers.length && !archiveFinalized"
-      class="member-status-block"
-    >
-      <div class="member-status-title">成员确认状态</div>
-      <el-table :data="projectMembers" size="small" class="member-status-table">
-        <el-table-column label="成员" min-width="160">
-          <template #default="{ row }">{{ row.name ?? `#${row.user_id}` }}</template>
-        </el-table-column>
-        <el-table-column label="角色" width="110">
-          <template #default="{ row }">{{ row.role === 'OWNER' ? '负责人' : '协作人' }}</template>
-        </el-table-column>
-        <el-table-column label="状态" width="120">
-          <template #default="{ row }">
-            <!-- Phase 105 §四.5：负责人不需要「确认」，其状态列不给「未确认」 -->
-            <el-tag
-              size="small"
-              :type="row.status === 'ready' ? 'success' : 'info'"
-              disable-transitions
-            >
-              {{ row.status === 'ready' ? '已确认' : '未确认' }}
-            </el-tag>
-          </template>
-        </el-table-column>
-      </el-table>
-    </div>
 
     <!-- Phase 154 第 2 批：附件预览弹窗与「材料附件」弹窗**整体删除** ——
          附件挂载下线后，文件材料的正文由本行的「预览 / 下载」直接读取
@@ -1438,17 +1709,13 @@ async function onDownloadRow(row: ArchiveEntry): Promise<void> {
   color: var(--el-text-color-secondary);
 }
 
-/* Phase 92 §J：项目档案「成员确认状态」（纯展示，材料清单下方）。 */
-.member-status-block {
+/* Phase 256：当前材料的「填入的信息 + 佐证材料」表（成员确认状态已移到概览页签）。 */
+.material-content-block {
   margin-top: 16px;
 }
 
-.member-status-title {
+.material-content-title {
   font-weight: 600;
   margin-bottom: 8px;
-}
-
-.member-status-table {
-  margin-top: 4px;
 }
 </style>

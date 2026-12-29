@@ -39,6 +39,12 @@ def _matches_period(value: str) -> bool:
         "2020-09",  # 只写月份
         "2020",  # 只写年份
         "2020-1",  # 月份不补零也收
+        # 2026-12-23 用户口径「表18-1 起止时间和上传文件一致」：上传的 PDF 写作点号分隔，
+        # 如 `2025.08-2025.12` / `2026.02-2026.07` —— 年月分隔符同时接受 `.`。
+        "2025.08-2025.12",
+        "2026.02-2026.07",
+        "2020.09 至 2024.06",
+        "2020.09",
     ],
 )
 def test_period_pattern_accepts(value: str) -> None:
@@ -69,11 +75,40 @@ def test_enum_labels_have_choices() -> None:
     assert "博士" in FIELD_CONSTRAINTS["最后学历"]["choices"]
 
 
-def test_birth_is_date_and_counts_are_numbers() -> None:
-    assert FIELD_CONSTRAINTS["出生年月"]["field_type"] == "date"
+def test_birth_is_year_month_text_and_counts_are_numbers() -> None:
+    # Phase 337：出生年月由 date 改为 text + pattern —— 只要年月，不要「日」
+    # （用户原话：「出生日期到月就可以」，date 控件会渲染成 1971-02-01）。
+    assert FIELD_CONSTRAINTS["出生年月"]["field_type"] == "text"
+    assert FIELD_CONSTRAINTS["出生年月"]["pattern"]
     assert COUNT_LABELS, "计数类表头不能是空的"
     for label in COUNT_LABELS:
         assert FIELD_CONSTRAINTS[label]["field_type"] == "number"
+
+
+def _matches_birth(value: str) -> bool:
+    pattern = FIELD_CONSTRAINTS["出生年月"]["pattern"]
+    return re.fullmatch(pattern, value) is not None
+
+
+@pytest.mark.parametrize("value", ["1971.02", "1971-02", "1971/2", "2000.1", "1982.12"])
+def test_birth_pattern_accepts_year_month(value: str) -> None:
+    assert _matches_birth(value)
+
+
+@pytest.mark.parametrize(
+    "value",
+    [
+        "1971-02-01",  # Phase 337 之前的 ISO 写法，多了「日」
+        "1900000000",  # 截图里那一行
+        "1971.13",  # 月份越界
+        "71.02",  # 年份不足四位
+        "1971",  # 只有年份
+        "1971.02.01",
+        "",
+    ],
+)
+def test_birth_pattern_rejects(value: str) -> None:
+    assert not _matches_birth(value)
 
 
 def test_constraint_lookup_ignores_whitespace() -> None:

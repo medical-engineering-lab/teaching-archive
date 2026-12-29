@@ -197,6 +197,52 @@ export function isPendingMaintenanceStatus(
 }
 
 /* ---------------------------------------------------------------------------
+ * 状态桶（Phase 239 建立于面板内 / Phase 244 抽成纯函数共用）
+ * ------------------------------------------------------------------------- */
+
+/**
+ * 一行属于哪个「状态桶」—— 四张可点击统计卡（应报 / 待填报 / 审核中 / 已归档）的口径。
+ *
+ * **档案级优先、材料级兜底**：项目档案提交后档案进 `submitted`，而材料可能还停在
+ * `draft`，只看材料会把「等审核」显示成「待填报」。
+ *
+ * - `cancelled`：材料作废 —— **不计入应报**；
+ * - `archived`：关联档案已归档，或材料终态（老数据没有档案状态）；
+ * - `reviewing`：档案 / 材料处于审核中；
+ * - `todo`：其余 —— 「待填报」。
+ *
+ * ⚠️ 两个入口必须共用这一个函数（管理端 `MyMaintenancePanel` 与教师端「我的档案」），
+ * 各自再写一份的话，同一份数据在两处的卡片数字就会对不上。
+ */
+export type ArchiveStatBucket = 'todo' | 'reviewing' | 'archived' | 'cancelled'
+
+export function resolveArchiveStatBucket(input: {
+  /** 材料状态（`maintenance_item.status`） */
+  materialStatus?: string | null
+  /** 档案状态（材料行上的 `status`，即 `archive.status`） */
+  archiveStatus?: string | null
+  /** 后端下发的关联档案最新状态（`row.archive_status`） */
+  archiveLiveStatus?: string | null
+}): ArchiveStatBucket {
+  const material = String(input.materialStatus ?? '')
+  const archive = String(input.archiveStatus ?? '')
+  const live = String(input.archiveLiveStatus ?? '')
+  if (material === 'cancelled' || archive === 'cancelled') return 'cancelled'
+  if (live === 'archived' || material === 'archived' || archive === 'archived') {
+    return 'archived'
+  }
+  if (
+    archive === 'submitted' ||
+    archive === 'reviewing' ||
+    material === 'submitted' ||
+    material === 'reviewing'
+  ) {
+    return 'reviewing'
+  }
+  return 'todo'
+}
+
+/* ---------------------------------------------------------------------------
  * Phase 27 学院项目 / 教研室承接状态口径（方案第十四章）
  * ------------------------------------------------------------------------- */
 

@@ -2,8 +2,8 @@
  * Phase 92 §J：项目档案「成员确认状态」relocate + 填报页按钮改造 —— 组件契约。
  *
  * 覆盖口径：
- * ① 项目档案（**有表 / 无表都**）→ 材料清单**下方**出现「成员确认状态」（成员 / 角色 / 状态；
- *    纯展示，无操作按钮）；
+ * ① ~~项目档案 → 材料清单下方出现「成员确认状态」~~ **Phase 256 起挪到「概览」页签**
+ *    （用户口径「将成员状态移到概览中」）：材料清单不再渲染，概览页签渲染（成员 / 角色 / 状态，纯展示）；
  * ② 维护档案 → **不**出现（且不拉 `listProjectMembers`）；
  * ③ 填报页：删「项目成员进度」整块；
  * ④ 档案型填报页统一为 `[保存并返回]` + 右上角「返回详情」；
@@ -171,6 +171,7 @@ vi.mock('vue-router', () => ({
 }))
 
 import ArchiveEntryContent from '@/components/ArchiveEntryContent.vue'
+import ArchiveOverviewTab from '@/components/ArchiveOverviewTab.vue'
 import FormFillView from '@/views/FormFillView.vue'
 
 const BASE_INSTANCE = {
@@ -239,10 +240,32 @@ beforeEach(() => {
   }))
 })
 
-describe('Phase 92 §J 详情页「成员确认状态」（材料清单下方，纯展示）', () => {
-  it('① 项目档案（有表）→ 出现成员确认状态（负责人 + 协作人；已确认 / 未确认）', async () => {
+/**
+ * Phase 256（2026-12-02 用户口径）：**成员确认状态从材料清单挪到「概览」页签**。
+ *
+ * 它是"档案级"的状态、跟具体材料无关，摆在概览才对得上「一页看全貌」。
+ * 材料清单那边还留着 `listProjectMembers`（材料按负责人/协作人排序要用），只是不再渲染那张表。
+ */
+describe('Phase 256 成员确认状态：概览页签（原在材料清单下方）', () => {
+  it('① 材料清单**不再**渲染成员区块（但成员数据仍为排序而拉取）', async () => {
     mocks.listProjectMembers.mockResolvedValueOnce(OWNER_AND_MATE)
     const wrapper = mountContent({ hasForm: true, archiveType: 'PROJECT' })
+    await flushPromises()
+    expect(wrapper.find('.member-status-block').exists()).toBe(false)
+    // 说明性注释里仍会出现这个词，所以只钉**区块**不在，不按整段 HTML 文本判
+    expect(wrapper.find('.member-status-table').exists()).toBe(false)
+    expect(mocks.listProjectMembers).toHaveBeenCalledWith(151)
+  })
+
+  it('② 概览页签渲染成员确认状态（负责人+协作人 / 已确认+未确认，纯展示无按钮）', async () => {
+    mocks.listProjectMembers.mockResolvedValueOnce(OWNER_AND_MATE)
+    const wrapper = mount(ArchiveOverviewTab, {
+      props: {
+        detail: { id: 151, name: 'T1 教学改革成果', archive_no: 'P-151', archive_type: 'PROJECT', status: 'draft' },
+        canEditMetadata: false,
+      } as never,
+      global: { plugins: [ElementPlus] },
+    })
     await flushPromises()
     const html = wrapper.html()
     expect(html).toContain('成员确认状态')
@@ -252,31 +275,52 @@ describe('Phase 92 §J 详情页「成员确认状态」（材料清单下方，
     expect(html).toContain('王老师')
     expect(html).toContain('协作人')
     expect(html).toContain('未确认')
-    // 「下方」：成员区块在材料表格之后
-    expect(html.indexOf('member-status-block')).toBeGreaterThan(html.indexOf('material-table'))
     expect(mocks.listProjectMembers).toHaveBeenCalledWith(151)
-    // 纯展示：区块内不得出现任何按钮
-    const block = wrapper.find('.member-status-block')
-    expect(block.findAll('button')).toHaveLength(0)
+    // 纯展示：区块内不得出现**操作按钮**（Phase 348/349 起表头有 Element Plus 排序箭头
+    // `<button class="caret-wrapper">`、有数据时分页条有 `btn-prev`/`btn-next`，
+    // 它们是排序/翻页控件不是操作按钮 —— 只放行这两类）
+    const CONTROL_CLASSES = ['caret-wrapper', 'btn-prev', 'btn-next', 'el-pager']
+    const memberButtons = wrapper
+      .find('.member-status-block')
+      .findAll('button')
+      .filter(
+        (btn) =>
+          !CONTROL_CLASSES.includes((btn.element.className ?? '').split(' ')[0] ?? ''),
+      )
+    expect(memberButtons).toHaveLength(0)
   })
 
-  it('② 项目档案（无表，hasForm=false）→ 同样出现', async () => {
-    mocks.listProjectMembers.mockResolvedValueOnce(OWNER_AND_MATE)
-    const wrapper = mountContent({ hasForm: false, archiveType: 'PROJECT' })
-    await flushPromises()
-    expect(wrapper.find('.member-status-block').exists()).toBe(true)
-    expect(wrapper.html()).toContain('李老师')
+  it('②b 已归档 / 已作废 → 概览也不显示（确认阶段已过），且不拉接口', async () => {
+    for (const status of ['archived', 'void']) {
+      const wrapper = mount(ArchiveOverviewTab, {
+        props: {
+          detail: { id: 151, name: 'x', archive_no: 'P-151', archive_type: 'PROJECT', status },
+          canEditMetadata: false,
+        } as never,
+        global: { plugins: [ElementPlus] },
+      })
+      await flushPromises()
+      expect(wrapper.find('.member-status-block').exists()).toBe(false)
+      wrapper.unmount()
+    }
+    expect(mocks.listProjectMembers).not.toHaveBeenCalled()
   })
 
-  it('③ 维护档案 → 不出现，且不拉成员接口', async () => {
-    const wrapper = mountContent({ hasForm: true, archiveType: 'MAINTENANCE' })
+  it('③ 维护档案 → 概览不出现，且不拉成员接口', async () => {
+    const wrapper = mount(ArchiveOverviewTab, {
+      props: {
+        detail: { id: 151, name: 'x', archive_no: 'M-151', archive_type: 'MAINTENANCE', status: 'draft' },
+        canEditMetadata: false,
+      } as never,
+      global: { plugins: [ElementPlus] },
+    })
     await flushPromises()
     expect(wrapper.find('.member-status-block').exists()).toBe(false)
     expect(mocks.listProjectMembers).not.toHaveBeenCalled()
   })
 
-  it('③b 未传 archiveType（老调用方）→ 不出现（向后兼容）', async () => {
-    const wrapper = mountContent({ hasForm: true })
+  it('③b 材料清单：维护档案不拉成员接口（排序口径不变）', async () => {
+    const wrapper = mountContent({ hasForm: true, archiveType: 'MAINTENANCE' })
     await flushPromises()
     expect(wrapper.find('.member-status-block').exists()).toBe(false)
     expect(mocks.listProjectMembers).not.toHaveBeenCalled()

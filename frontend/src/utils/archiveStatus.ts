@@ -23,6 +23,8 @@
 export const ARCHIVE_STATUS_LABELS: Record<string, string> = {
   draft: '草稿',
   submitted: '审核中',
+  // Phase 340：历史取值（部分存量档案 / 检查页筛选把它与 submitted 并列），文案同「审核中」
+  reviewing: '审核中',
   archived: '已归档',
   void: '已撤销',
 }
@@ -30,14 +32,19 @@ export const ARCHIVE_STATUS_LABELS: Record<string, string> = {
 export const ARCHIVE_STATUS_TAGS: Record<string, string> = {
   draft: 'info',
   submitted: 'warning',
+  reviewing: 'primary',
   archived: 'success',
-  void: 'danger',
+  void: 'info',
 }
 
 /**
  * 派生口径「未归档」的构成状态（Phase 200 §2A：`rejected` 已剔除）。
  *
  * 与后端 `archive_repository._UNARCHIVED_ARCHIVE_STATUSES` 同一份口径。
+ *
+ * ⚠️ Phase 340（用户 2026-12-05 裁决「全站统一这套配色」）之后，它**只用于口径判断**
+ * （「未归档」= 草稿 + 审核中），**不再**参与配色 —— 早先 `archiveStatusTag()` 把这两个
+ * 都压成 `info`，导致列表里「草稿」和「审核中」同灰，进度看不出来。
  */
 export const UNARCHIVED_STATUSES = ['draft', 'submitted']
 
@@ -47,11 +54,37 @@ export function archiveStatusText(status: string | undefined | null): string {
   return ARCHIVE_STATUS_LABELS[status] ?? status
 }
 
-/** 状态 → `el-tag` 类型。 */
+/**
+ * 状态 → `el-tag` 类型（**全站唯一一份**，Phase 340 统一）。
+ *
+ * ```
+ * draft 草稿 → info 灰      submitted 审核中 → warning 橙
+ * reviewing 审核中 → primary 蓝   archived 已归档 → success 绿
+ * void 已撤销 → info 灰 + 删除线（见 `archiveStatusTagEffect` / `isVoidStatus`）
+ * ```
+ *
+ * ⚠️ **不要**给 `rejected` 配色值：Phase 200 §2A 起「退回」只写审核结论、不写
+ * `archive.status`，配了就等于承认它是档案状态（`phase166` 有反向断言）。
+ * 档案检查页要兜历史残留值，它在页面内自己兜底。
+ */
 export function archiveStatusTag(status: string | undefined | null): string {
   if (!status) return 'info'
-  if (UNARCHIVED_STATUSES.includes(status)) return 'info'
   return ARCHIVE_STATUS_TAGS[status] ?? 'info'
+}
+
+/**
+ * 状态标签底色（Phase 340）。
+ *
+ * 「已撤销」用 `plain`（白底描边）弱化 —— 它与「草稿」同为 `info`，只靠颜色分不开，
+ * 再叠删除线才一眼可辨（档案中心 / 检查页 / 卡片行同源）。
+ */
+export function archiveStatusTagEffect(status: string | undefined | null): 'plain' | 'light' {
+  return status === 'void' ? 'plain' : 'light'
+}
+
+/** 状态标签是否加删除线（已撤销）。 */
+export function isVoidStatus(status: string | undefined | null): boolean {
+  return status === 'void'
 }
 
 /*

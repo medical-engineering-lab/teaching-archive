@@ -32,6 +32,8 @@ import { notifyError } from '@/utils/notify'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import { debouncedRefresh, onRealtime, onRealtimeReady } from '@/utils/realtime'
 import NotificationList from '@/components/NotificationList.vue'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
 
 const router = useRouter()
 
@@ -39,7 +41,8 @@ const loading = ref(false)
 /** 已读筛选走后端（`is_read`），类型筛选走前端 —— 两种筛选的数据源分开存。 */
 const rows = ref<NotificationRow[]>([])
 const page = ref(1)
-const pageSize = 20
+// Phase 343：分页器与每页条数全站统一（数据一次拉全，纯前端切片）
+const { pageSize } = useTablePageSize()
 const isRead = ref<boolean | undefined>(undefined)
 const type = ref<NotificationType | undefined>(undefined)
 
@@ -53,9 +56,7 @@ const filteredRows = computed(() =>
   type.value ? rows.value.filter((item) => item.type === type.value) : rows.value,
 )
 const total = computed(() => filteredRows.value.length)
-const pageRows = computed(() =>
-  filteredRows.value.slice((page.value - 1) * pageSize, page.value * pageSize),
-)
+const pageRows = computed(() => slicePage(filteredRows.value, page.value, pageSize.value))
 
 const summary = computed(() =>
   type.value
@@ -70,8 +71,7 @@ async function load(): Promise<void> {
     rows.value = await fetchAllPages((targetPage, targetSize) =>
       listNotifications({ is_read: isRead.value, page: targetPage, page_size: targetSize }),
     )
-    const maxPage = Math.max(1, Math.ceil(filteredRows.value.length / pageSize))
-    if (page.value > maxPage) page.value = maxPage
+    page.value = clampPage(page.value, filteredRows.value.length, pageSize.value)
   } catch (err) {
     rows.value = []
     notifyError(err instanceof Error ? err.message : '加载通知失败')
@@ -194,13 +194,7 @@ onBeforeUnmount(() => {
         @read="onRead"
       />
 
-      <el-pagination
-        v-model:current-page="page"
-        class="pager"
-        :total="total"
-        :page-size="pageSize"
-        layout="total, prev, pager, next"
-      />
+      <TablePager v-model:page="page" :total="total" />
     </el-card>
   </div>
 </template>
@@ -217,7 +211,4 @@ onBeforeUnmount(() => {
   color: var(--el-text-color-secondary);
 }
 
-.pager {
-  margin-top: 12px;
-}
 </style>

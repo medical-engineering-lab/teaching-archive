@@ -213,6 +213,53 @@ def test_office_conversion_uses_injected_runner(tmp_path) -> None:
     assert all(" " not in str(arg) for arg in cmd)
 
 
+def test_clean_path_strips_windows_mounts(monkeypatch) -> None:
+    """Phase 249：soffice 的子进程 PATH 必须剔掉 `/mnt/*`。
+
+    实测（2026-12-02）：LibreOffice 启动脚本里的 `javaldx` 会顺着 PATH 逐个找 JRE，
+    而 WSL 里 PATH 混进了 80 多个 `/mnt/c`、`/mnt/e` 目录（9p 文件系统 stat 极慢）——
+    单次 javaldx 59.6 秒，一次 docx→pdf 就要 60 秒。干净 PATH 下 javaldx 只要 23 毫秒。
+    用户看到的现象是材料预览「无法在线预览 / timeout of 20000ms exceeded」。
+    """
+    monkeypatch.setenv("PATH", "/usr/local/bin:/mnt/c/Windows:/usr/bin:/mnt/h/tools:/bin")
+    cleaned = conversion_engine._clean_path()
+    assert cleaned == "/usr/local/bin:/usr/bin:/bin"
+    assert "/mnt/" not in cleaned
+
+    # PATH 全被剔光时给一个安全兜底（否则 soffice 连 ls 都找不到）
+    monkeypatch.setenv("PATH", "/mnt/c/Windows")
+    assert conversion_engine._clean_path() == "/usr/local/bin:/usr/bin:/bin"
+
+
+def test_convert_office_passes_clean_path_to_subprocess(tmp_path, monkeypatch) -> None:
+    """转换子进程拿到的 PATH 必须是清洗过的（回归：别再退回 os.environ['PATH']）。"""
+    from app.services.conversion_engine import RunnerResult
+
+    seen: dict[str, object] = {}
+
+    def fake_runner(cmd, timeout, env):  # noqa: ANN001, ANN202
+        seen["env"] = dict(env)
+        outdir = Path(cmd[cmd.index("--outdir") + 1])
+        (outdir / f"{Path(cmd[-1]).stem}.pdf").write_bytes(b"%PDF-1.7\nfake")
+        return RunnerResult(returncode=0)
+
+    monkeypatch.setenv("PATH", "/usr/local/bin:/mnt/c/Windows:/usr/bin")
+    source = tmp_path / "a.docx"
+    source.write_bytes(b"x")
+    original = conversion_engine.find_soffice
+    try:
+        conversion_engine.find_soffice = lambda b=None: "soffice"  # type: ignore[assignment]
+        conversion_engine.convert_office(
+            source, tmp_path / "out.pdf", timeout=30, runner=fake_runner
+        )
+    finally:
+        conversion_engine.find_soffice = original  # type: ignore[assignment]
+
+    env = seen["env"]
+    assert env["PATH"] == "/usr/local/bin:/usr/bin"
+    assert str(env["HOME"]).startswith(str(tmp_path.parent)) or "tams-lo-" in str(env["HOME"])
+
+
 def test_office_conversion_nonzero_exit_raises(tmp_path) -> None:
     from app.services.conversion_engine import RunnerResult
 

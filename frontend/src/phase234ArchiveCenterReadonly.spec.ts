@@ -88,8 +88,8 @@ describe('档案中心详情只读（Phase 234）', () => {
     // Phase 240：头部的「+ 新增材料」入口已下线 → 现在只剩**行内**写操作要叠只读闸门
     expect(ENTRY).not.toContain('allowAddEntry')
     expect(ENTRY).not.toContain('v-if="allowAddEntry"')
-    // 行内写操作
-    expect(ENTRY).toContain('v-if="row.can_edit && !isReadonly"')
+    // 行内写操作（Phase 246 起「修改」还要排除文件材料 —— 它没有在线表格）
+    expect(ENTRY).toContain('v-if="row.can_edit && !isReadonly && !isFileMaterial(row)"')
     expect(ENTRY).toContain('v-if="canDeleteRow(row) && !isReadonly"')
     expect(ENTRY).toContain('row.attachment_count === 0 && !isReadonly"')
     // 改名：图标与点击都要关
@@ -100,7 +100,10 @@ describe('档案中心详情只读（Phase 234）', () => {
 
   it('只给「看」的能力原样保留：预览 / 下载 / 下载空白表模板不受只读影响', () => {
     expect(ENTRY).toContain('v-if="canPreviewRow(row)"')
-    expect(ENTRY).toContain('v-if="canDownloadRow(row)"')
+    // Phase 246：空文件材料（还没上传文件）不给「下载」—— 后端只会报「还没有上传文件」
+    // 2026-12-23：表29「佐证材料」行上传压缩包后同样提供「下载」（用户反馈看不到下载按钮），
+    // 与「更换压缩包」并存；下载走同一 material-file 接口，对压缩包返回原件。
+    expect(ENTRY).toContain('v-if="canDownloadRow(row) && !isEmptyFileMaterial(row)"')
     expect(ENTRY).toContain('v-if="hasTemplate && categoryCode"')
     // 只读态给一句说明，避免把「按钮不见了」当成故障
     expect(ENTRY).toContain('档案中心只负责分配人员')

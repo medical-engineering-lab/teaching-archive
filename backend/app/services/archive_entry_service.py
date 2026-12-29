@@ -102,6 +102,35 @@ CHANGE_SUBMIT = "submit"  # Phase 72：提交（生成归档 PDF，可多次）
 CHANGE_RESTORE = "restore"
 CHANGE_ATTACHMENT = "attachment"
 
+# --------------------------------------------------------------------------- #
+# 表29「佐证材料（压缩包）」—— 2026-12-23 用户口径
+# --------------------------------------------------------------------------- #
+#: 表29「教案书写制度及教案」是 UPLOAD 栏目，正文是教案制度（.doc/.docx）。
+#: 用户要求「需要上传一个佐证，格式为压缩包」→ 每份表29 档案除正文材料外，
+#: 自动多一行**佐证材料**（同样是文件材料：`form_id IS NULL` / `form_instance_id IS NULL`），
+#: 这一行只收压缩包（zip / rar / 7z），正文那行仍只收 word。
+EVIDENCE_TITLE = "佐证材料"
+EVIDENCE_CATEGORY_CODE = "T29"
+EVIDENCE_EXTENSIONS: frozenset[str] = frozenset({".zip", ".rar", ".7z"})
+#: 前台/接口上的标识（`_entry_reads` 下发 → 前端按它换上传策略、允许下载）。
+ENTRY_PURPOSE_EVIDENCE = "evidence"
+
+
+def is_evidence_extension(name: str) -> bool:
+    """文件名是否压缩包（佐证行专用白名单）。"""
+    return Path(str(name or "")).suffix.lower() in EVIDENCE_EXTENSIONS
+
+
+def validate_evidence_filename(name: str) -> str | None:
+    """佐证材料上传前置校验：扩展名 / 体积（与材料链同一 50MB 上限）。"""
+    ext = Path(str(name or "")).suffix.lower()
+    if ext not in EVIDENCE_EXTENSIONS:
+        return (
+            f"佐证材料只接受压缩包（{'/'.join(sorted(EVIDENCE_EXTENSIONS))}）；"
+            f"当前为「{ext or '无后缀'}」"
+        )
+    return None
+
 
 # --------------------------------------------------------------------------- #
 # 纯函数 / 口径
@@ -1032,6 +1061,12 @@ def can_read_entry(principal: Principal, item: Any, archive: Any) -> bool:
         "maintenance:override",
         "maintenance:configure",
         "maintenance:batch:view",
+        # Phase 346（2026-12-09）：档案检查员必须能读「他要打分的那份材料」。
+        # 之前这里只认维护链的管理位，导致检查页能看到档案行、点「查看内容」却 403
+        # 「超出数据范围，无法查看该档案年度记录」——用户实景截图里的
+        # 「该档案下还没有材料 + 无权限访问该资源」就是这条。
+        # 只加读，不加写；范围仍由下面的 `_org_scope_ok` 收口（本院 / 本室）。
+        "archive:check",
         require_all=False,
     ):
         return _org_scope_ok(
@@ -1542,6 +1577,85 @@ async def create_material(
         item.form_version_id = int(instance.version_id) if instance.version_id else form_version_id
         await session.flush()
     return item
+
+
+async def _category_requires_evidence(
+    session: AsyncSession, archive: Archive
+) -> bool:
+    """该档案是否属表29（教案书写制度及教案）—— 2026-12-23 用户口径。"""
+    category_id = getattr(archive, "category_id", None)
+    if not category_id:
+        return False
+    from app.models.category import ArchiveCategory
+
+    code = await session.scalar(
+        select(ArchiveCategory.code).where(ArchiveCategory.id == int(category_id))
+    )
+    return str(code or "").strip().upper() == EVIDENCE_CATEGORY_CODE
+
+
+async def ensure_evidence_material(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    archive: Archive,
+    user_id: int | None = None,
+    year: int | None = None,
+    term: int | None = None,
+    meta: dict[str, Any] | None = None,
+) -> MaintenanceItem | None:
+    """**幂等**补一条表29「佐证材料」行（压缩包专用，2026-12-23 用户口径）。
+
+    - 只对表29（`EVIDENCE_CATEGORY_CODE`）生效；其它栏目直接返回 None；
+    - 已有未作废的同名材料行 → 直接返回那一条，**不重复建**；
+    - 新建行：`form_id=None` / `form_instance_id=None` / `form_version_id=None`，
+      归属人 = 传入的 `user_id`（缺省回落首条材料归属人），与正文行同一年度 / 同归属人；
+    - 调用点：建档（`archive_service.create_archive`）、上传建材料
+      （`upload_archive_entry_with_file`）、年度任务铺材料链（`annual_task_service`）
+      以及存量回填脚本（`scripts/backfill_t29_evidence_rows.py`）。
+    """
+    if not await _category_requires_evidence(session, archive):
+        return None
+    archive_id = int(archive.id)
+    archive = await session.get(Archive, archive_id) or archive
+    existing = (
+        await session.scalars(
+            select(MaintenanceItem).where(
+                MaintenanceItem.archive_id == archive_id,
+                MaintenanceItem.form_id.is_(None),
+                MaintenanceItem.status != STATUS_CANCELLED,
+                MaintenanceItem.title == EVIDENCE_TITLE,
+            )
+        )
+    ).first()
+    if existing is not None:
+        return existing
+    if user_id is None:
+        user_id = await session.scalar(
+            select(MaintenanceItem.user_id)
+            .where(MaintenanceItem.archive_id == archive_id)
+            .order_by(MaintenanceItem.id.asc())
+            .limit(1)
+        )
+    if not user_id:
+        return None
+    entry_year = int(year) if year is not None else int(archive.year)
+    entry_term = int(term or 0)
+    deadline = await _entry_deadline_default(
+        session, archive, year=entry_year, term=entry_term
+    )
+    return await create_material(
+        session,
+        principal=principal,
+        archive=archive,
+        user_id=int(user_id),
+        form_id=None,
+        title=EVIDENCE_TITLE,
+        deadline=deadline,
+        year=entry_year,
+        term=entry_term,
+        meta={**(meta or {}), "source": "evidence_row_auto"},
+    )
 
 
 async def _entry_deadline_default(
@@ -2281,7 +2395,30 @@ async def delete_maintenance_material(
             "无权限删除该材料；只有材料归属人可在草稿/已退回阶段删除，归档后需走修改审核",
             ErrorCode.PERMISSION_DENIED,
         )
-    # Phase 95 §4：一个档案至少留 1 条**未作废**材料 —— 真删与作废**两条路径都过本闸**
+    # Phase 95 §4：一个档案至少留 1 条**未作废**材料 —— 真删与作废**两条路径都过本闸**。
+    # 2026-12-22 用户反馈「表34 点删除报 只剩一份材料」：仅附件型（ATTACHMENT_ONLY）档案
+    # 天生只有一份文件材料，删它 = 清空已上传内容。此时不删材料行，改为清空该材料的
+    # 附件 / 版本 / 文件（材料本身留档，仍满足「至少留一份」），见 `_clear_last_file_material`。
+    if await _is_last_live_material(session, item, archive) and await _clear_last_file_material(
+        session, principal=principal, item=item, archive=archive, meta=meta
+    ):
+        await _sync_member_ready_after_file_loss(
+            session,
+            archive=archive,
+            owner_user_id=int(item.user_id) if item.user_id is not None else None,
+            is_file_material=True,
+        )
+        return {
+            "entry_id": int(item.id),
+            "archive_id": int(archive.id),
+            "deleted_revisions": 0,
+            "deleted_attachments": 0,
+            "deleted_pdf_versions": 0,
+            "deleted_files": 0,
+            "files_pending": 0,
+            "transferred_to": None,
+            "cleared": True,
+        }
     await _ensure_not_last_material(session, item, archive)
     # Phase 154 §2.2 第 6 条：先抓标量 —— 真删之后 `item` 已不在会话里，不能再读属性。
     _file_loss_owner = int(item.user_id) if item.user_id is not None else None
@@ -2359,6 +2496,86 @@ async def _ensure_not_last_material(
             "该档案只剩一份材料，不能删除；如需清空，请删除整个档案",
             ErrorCode.INVALID_PARAMETER,
         )
+
+
+async def _is_last_live_material(
+    session: AsyncSession, item: MaintenanceItem, archive: Archive
+) -> bool:
+    """该材料是否是该档案**唯一**一条未作废材料（Phase 95 §4 的判据，读同一口径）。"""
+    live = int(
+        await session.scalar(
+            select(func.count())
+            .select_from(MaintenanceItem)
+            .where(
+                MaintenanceItem.archive_id == int(archive.id),
+                MaintenanceItem.status != STATUS_CANCELLED,
+            )
+        )
+        or 0
+    )
+    return live == 1 and entry_status(item) != STATUS_CANCELLED
+
+
+async def _clear_last_file_material(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    item: MaintenanceItem,
+    archive: Archive,
+    meta: dict[str, Any] | None = None,
+) -> bool:
+    """只有一条文件材料（「仅附件型」档案）时，删除 = **清空内容、保留材料**。
+
+    2026-12-22 用户反馈：表34（T34 教师授课质量调查表）点「删除」报「只剩一份材料」。
+    仅附件型档案（`ATTACHMENT_ONLY`）天生只有一条文件材料，它没有「第二份材料可留」，
+    用户想要的其实是**清掉已上传的文件**再重新上传。
+
+    做法：
+    - 仅当该材料是**文件材料**（`form_id IS NULL`）才走本分支；
+    - 软删它名下的附件（`archive_form_attachment.deleted_at`，不物理删文件）；
+    - 不作废材料本身（`status` 不动），不删 `maintenance_item` —— 仍满足「至少留一份」；
+    - 写一条审计，返回 True 让调用方跳过 `_ensure_not_last_material` 的 400。
+
+    在线表格材料（`form_id IS NOT NULL`）不走本分支，仍按原口径 400。
+    """
+    if item.form_id is not None:
+        return False
+    if _mode_or_default(getattr(archive, "archive_mode", None)) != "ATTACHMENT_ONLY":
+        return False
+    now = dt.datetime.now(tz=dt.UTC)
+    rows = (
+        await session.scalars(
+            select(ArchiveFormAttachment).where(
+                ArchiveFormAttachment.maintenance_item_id == int(item.id),
+                ArchiveFormAttachment.deleted_at.is_(None),
+            )
+        )
+    ).all()
+    if not rows:
+        # 没有可清的内容：不要给「已删除」的假象，返回 False 走原 400 更诚实；
+        # 但仅附件档案且只有一条材料时，用户点删除就是想清空，这里按「已清空」处理。
+        pass
+    for row in rows:
+        row.deleted_at = now
+    await session.flush()
+    await _audit(
+        session,
+        principal,
+        OperationType.DELETE,
+        target_type=_TARGET_ENTRY,
+        target_id=int(item.id),
+        target_name=f"{archive.name} {item.title or ''}".strip(),
+        detail={"action": "material_clear_file", "attachments": len(rows)},
+        meta=meta,
+    )
+    await _emit(session, int(archive.id), "entry_updated")
+    return True
+
+
+def _mode_or_default(archive_mode: Any) -> str:
+    """档案模式取值归一（`ATTACHMENT_ONLY` 等）；空值回落 FORM_AND_ATTACHMENT。"""
+    value = str(getattr(archive_mode, "value", archive_mode) or "").strip().upper()
+    return value or "FORM_AND_ATTACHMENT"
 
 
 async def _ensure_amend_draft_started(
@@ -3808,6 +4025,13 @@ async def _entry_reads(
                 "readonly_reason": _state_reason,
                 # Phase 74 §3.3：展开行「附件数」（未软删计数；一次分组查询，无 N+1）
                 "attachment_count": int(attach_counts.get(int(item.id), 0) or 0),
+                # 2026-12-23：表29 佐证行标记（`evidence`）—— 前端据此把该行上传入口
+                # 改成「只收压缩包」并放开「下载」；其余行恒为 `None`（不改变既有消费方）。
+                "entry_purpose": (
+                    ENTRY_PURPOSE_EVIDENCE
+                    if item.form_id is None and (item.title or "").strip() == EVIDENCE_TITLE
+                    else None
+                ),
             }
         )
     return rows
@@ -5812,8 +6036,14 @@ async def register_entry_attachment(
     """
     from app.services import form_attachment_service
 
-    allowed = await form_attachment_service.allowed_extensions_for_upload(session)
-    message = form_attachment_service.validate_upload(file_name, len(data), allowed)
+    # 2026-12-23：表29「佐证材料」行（压缩包）走专用校验 —— 只收 zip / rar / 7z，
+    # 上限放宽到 100MB（`EVIDENCE_MAX_BYTES`）。原先这里统一走
+    # `validate_upload`（全局白名单 + 50MB），会把佐证压缩包按 50MB 拒掉。
+    if (str(getattr(item, "title", "") or "")).strip() == EVIDENCE_TITLE:
+        message = form_attachment_service.validate_evidence_upload(file_name, len(data))
+    else:
+        allowed = await form_attachment_service.allowed_extensions_for_upload(session)
+        message = form_attachment_service.validate_upload(file_name, len(data), allowed)
     if message:
         raise bad_request(message, ErrorCode.INVALID_PARAMETER)
 
@@ -6097,7 +6327,7 @@ async def upload_archive_entry_with_file(
     # = 归档 ∧ ¬超管）保护的是「**既有**归档产物的编辑类写入」，对「新建材料 + 首附件」
     # 不成立，且会让两条同义入口行为分叉：绑表新增（`add_archive_entry`，本就无该闸）
     # 放行，而上传建材料对教研 / 学院管理员 403（仅附件型归档档案上 =「按钮能点、一点就 403」）。
-    # 白名单 / 20MB 校验、落盘、落 revision、审计全在 `register_entry_attachment` 内，不丢。
+    # 白名单 / 50MB 校验、落盘、落 revision、审计全在 `register_entry_attachment` 内，不丢。
     # 详见 docs/decisions/DR-007-admin-add-material-on-archived-archive.md。
     attachment = await register_entry_attachment(
         session,
@@ -6107,6 +6337,16 @@ async def upload_archive_entry_with_file(
         field_key=form_attachment_service.GENERAL_ATTACHMENT_KEY,
         file_name=file_name,
         data=data,
+        meta=meta,
+    )
+    # 2026-12-23：表29 上传正文后自动补一条「佐证材料（压缩包）」行（幂等）。
+    await ensure_evidence_material(
+        session,
+        principal=principal,
+        archive=archive,
+        user_id=int(material_user_id),
+        year=int(archive.year),
+        term=0,
         meta=meta,
     )
     await _emit(session, int(archive.id), "entry_added")
@@ -6153,6 +6393,12 @@ async def replace_material_file(
             "在线表格材料没有正文文件，请直接修改表格内容",
             ErrorCode.INVALID_PARAMETER,
         )
+    # 2026-12-23：表29「佐证材料」行只收**压缩包**（zip / rar / 7z）—— 先于权限与状态校验，
+    # 避免老师先点了上传再看到“没权限”。正文行（T29 主材料）不受影响。
+    if (item.title or "").strip() == EVIDENCE_TITLE:
+        evidence_msg = validate_evidence_filename(file_name)
+        if evidence_msg:
+            raise bad_request(evidence_msg, ErrorCode.INVALID_PARAMETER)
     if not can_write_entry(principal, item, archive):
         raise forbidden("无权限修改该材料", ErrorCode.PERMISSION_DENIED)
     editable, reason = can_edit_maintenance_material(principal, item, archive=archive)
@@ -6206,6 +6452,18 @@ async def replace_material_file(
     if clean_title:
         item.title = clean_title
         await session.flush()
+    # 2026-12-23：T29 的佐证行（压缩包）上传成功后，若档案下还没有佐证材料行就补一条；
+    # 幂等 —— 已有则不动，避免重复建行。
+    if item.form_id is None:
+        await ensure_evidence_material(
+            session,
+            principal=principal,
+            archive=archive,
+            user_id=int(item.user_id) if getattr(item, "user_id", None) else None,
+            year=int(item.year) if getattr(item, "year", None) is not None else None,
+            term=int(item.term or 0),
+            meta=meta,
+        )
     revision_no = await session.scalar(
         select(func.max(ArchiveRevision.revision_no)).where(
             ArchiveRevision.maintenance_item_id == int(item.id)

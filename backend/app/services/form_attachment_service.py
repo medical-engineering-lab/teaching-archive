@@ -8,7 +8,7 @@
 
 因此本模块**只保留底层能力**：
 
-- `allowed_extensions_for_upload` / `validate_upload` —— 扩展白名单 + 20MB 上限，
+- `allowed_extensions_for_upload` / `validate_upload` —— 扩展白名单 + 50MB 上限，
   **不做内容魔数校验**（与档案主文件的五重校验是两条链路）；
 - `ATTACHMENT_OBJECT_PREFIX` —— StorageDriver 存储前缀；
 - `GENERAL_ATTACHMENT_KEY` —— 文件材料正文文件在 `field_key` 上的取值。
@@ -38,10 +38,17 @@ ATTACHMENT_OBJECT_PREFIX = "form-attachments"
 GENERAL_ATTACHMENT_KEY = "__task_attachment__"
 # Phase 122 §4：附件「来源」列的显示名（系统附加的通用附件）。
 GENERAL_ATTACHMENT_LABEL = "材料附件"
-MAX_ATTACHMENT_BYTES = 20 * 1024 * 1024
+# 2026-12-23 用户口径：「修改上传文件大小限制为 50M」—— 材料 / 表单附件链上限 20MB → 50MB。
+MAX_ATTACHMENT_BYTES = 50 * 1024 * 1024
 # Phase 116 A1：材料 / 表单附件链的扩展白名单**唯一来源 = 全局配置**。
 # 与项目档案主文件（路径 A）同键、同求值函数 —— 本模块不再持有第二份白名单。
 ALLOWED_EXTENSIONS_CONFIG_KEY = "upload.allowed_extensions"
+# 2026-12-23：表29「佐证材料」行只收压缩包（zip / rar / 7z）。该白名单独立于全局配置
+# （全局里本来只有 .zip），由前端「上传文件」入口按 `entry_purpose=evidence` 取用。
+EVIDENCE_EXTENSIONS: tuple[str, ...] = (".zip", ".rar", ".7z")
+# 2026-12-23 用户口径：「单文件上限为 100MB」—— 表29 佐证压缩包单独放宽到 100MB
+# （材料链其它文件仍走 MAX_ATTACHMENT_BYTES = 50MB）。
+EVIDENCE_MAX_BYTES = 100 * 1024 * 1024
 
 
 def _extension_of(filename: str) -> str:
@@ -86,18 +93,36 @@ def validate_upload(
     if size <= 0:
         return "文件内容为空"
     if size > MAX_ATTACHMENT_BYTES:
-        return "文件超过大小上限（20MB）"
+        return "文件超过大小上限（50MB）"
+    return None
+
+
+def validate_evidence_upload(filename: str, size: int) -> str | None:
+    """佐证材料（压缩包）上传校验：只收 zip / rar / 7z + 100MB 上限（2026-12-23 用户口径）。"""
+    extension = _extension_of(filename)
+    if extension not in EVIDENCE_EXTENSIONS:
+        return (
+            f"佐证材料只接受压缩包（{'/'.join(EVIDENCE_EXTENSIONS)}）；"
+            f"当前为「{extension or '无后缀'}」"
+        )
+    if size <= 0:
+        return "文件内容为空"
+    if size > EVIDENCE_MAX_BYTES:
+        return "文件超过大小上限（100MB）"
     return None
 
 
 __all__ = [
     "ALLOWED_EXTENSIONS_CONFIG_KEY",
     "ATTACHMENT_OBJECT_PREFIX",
+    "EVIDENCE_EXTENSIONS",
+    "EVIDENCE_MAX_BYTES",
     "GENERAL_ATTACHMENT_KEY",
     "GENERAL_ATTACHMENT_LABEL",
     "MAX_ATTACHMENT_BYTES",
     "MODULE",
     "TARGET_TYPE",
     "allowed_extensions_for_upload",
+    "validate_evidence_upload",
     "validate_upload",
 ]

@@ -42,7 +42,9 @@ UPLOAD_EXTENSIONS: Final[list[str]] = [".doc", ".docx"]
 # code → (entry_mode, needs_evidence)
 CATEGORY_ENTRY_MODES: Final[dict[str, tuple[str, bool]]] = {
     "T01": ("UPLOAD", False),
-    "T02": ("FORM", False),
+    # 2026-12-23：T02 拆成 T02-1 院系历届负责人 + T02-2 教研室历届负责人（两张表，标题同原表）
+    "T02-1": ("FORM", False),
+    "T02-2": ("FORM", False),
     "T03": ("FORM", False),
     "T04": ("FORM", False),
     "T05": ("FORM", False),
@@ -76,7 +78,8 @@ CATEGORY_ENTRY_MODES: Final[dict[str, tuple[str, bool]]] = {
     "T29": ("UPLOAD", False),
     "T30": ("UPLOAD", False),
     "T31": ("UPLOAD", False),
-    "T32": ("FORM", False),
+    # 2026-12-22 用户口径：「表32改为直接上传的文件类型」—— 教师授课通知记录改为文件上传
+    "T32": ("UPLOAD", False),
     "T33": ("UPLOAD", False),
     "T35": ("FORM", False),
     "T36": ("UPLOAD", False),
@@ -90,6 +93,8 @@ CATEGORY_ENTRY_MODES: Final[dict[str, tuple[str, bool]]] = {
     "T44": ("UPLOAD", False),
     "T45": ("FORM", False),
     "T46": ("UPLOAD", False),
+    # 2026-12-23 用户口径：「表T08 毕业生工作表现信息反馈表改为文件上传类型」
+    "T47": ("UPLOAD", False),
     "T51": ("UPLOAD", False),
     "T55": ("UPLOAD", False),
     "T56": ("FORM", False),

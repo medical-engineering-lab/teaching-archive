@@ -53,6 +53,8 @@ import { promptArchiveRevokeReason } from '@/utils/archiveRevoke'
 import { fetchAllPages } from '@/utils/fetchAllPages'
 import AppFormDialog from '@/components/AppFormDialog.vue'
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
 import MaintenanceFormPicker from '@/components/MaintenanceFormPicker.vue'
 
 /**
@@ -143,12 +145,13 @@ const listLoading = ref(false)
 /**
  * 卡片列表：按学年分组 + 前端分页（Phase 153 C2：数据源按 total 拉全，
  * 不再固定 50 条 —— 分页器与卡片结构不变）。
+ *
+ * Phase 343：分页器统一成 `TablePager`（共 N 条 / N 条每页 / 页码），每页条数改读
+ * 全站共享的那一份（默认 20，可切 20/50/100），不再写死 10。
  */
-const PAGE_SIZE = 10
+const { pageSize } = useTablePageSize()
 const page = ref(1)
-const pageRows = computed(() =>
-  rows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE),
-)
+const pageRows = computed(() => slicePage(rows.value, page.value, pageSize.value))
 const yearGroups = computed(() => {
   const map = new Map<number, ConfiguredAssignmentRow[]>()
   for (const row of pageRows.value) {
@@ -258,7 +261,7 @@ function userLabel(id: number): string {
 async function loadRooms(): Promise<void> {
   if (!isCollege.value || !collegeId.value) return
   try {
-    rooms.value = (await listRooms(collegeId.value)).map((r) => ({ id: r.id, name: r.name }))
+    rooms.value = (await listRooms(collegeId.value, undefined, 'TEACHING')).map((r) => ({ id: r.id, name: r.name }))
   } catch {
     rooms.value = []
   }
@@ -317,8 +320,7 @@ async function loadRows(): Promise<void> {
     // 配置页行必有派发行 → 收窄（见 `ConfiguredAssignmentRow`）
     rows.value = items as ConfiguredAssignmentRow[]
     // 分页越界纠正（切筛选 / 刷新后条数变少）
-    const maxPage = Math.max(1, Math.ceil(rows.value.length / PAGE_SIZE))
-    if (page.value > maxPage) page.value = maxPage
+    page.value = clampPage(page.value, rows.value.length, pageSize.value)
   } catch (err) {
     rows.value = []
     notifyError(err instanceof Error ? err.message : '加载维护档案失败')
@@ -705,15 +707,7 @@ const helpText = computed(() =>
         <p v-if="!listLoading && !rows.length" class="empty-hint">暂无配置记录</p>
       </div>
 
-      <div v-if="rows.length > PAGE_SIZE" class="pager">
-        <el-pagination
-          v-model:current-page="page"
-          layout="prev, pager, next"
-          :page-size="PAGE_SIZE"
-          :total="rows.length"
-          background
-        />
-      </div>
+      <TablePager v-model:page="page" :total="rows.length" />
     </el-card>
 
     <!-- ------------------------------------------- 新增维护档案（Phase 171 三栏配置器） -->
@@ -1028,12 +1022,6 @@ const helpText = computed(() =>
   text-align: center;
   font-size: 13px;
   color: var(--el-text-color-placeholder);
-}
-
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 16px;
 }
 
 .room-select {

@@ -228,6 +228,8 @@ export async function updateUser(
   userId: number,
   payload: Partial<{
     real_name: string
+    /** Phase 284：用户名（登录名）也可改，改后要用新用户名登录 */
+    username: string
     employee_no: string | null
     college_id: number | null
     department_id: number | null

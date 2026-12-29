@@ -124,6 +124,14 @@ http.interceptors.response.use(
       // 认证端点自身的 401 交给调用方（登录页 / 会话协调器），这里不兜底
       if (isAuthEndpoint(url)) return Promise.reject(error)
 
+      // 40106 = 已被另一终端挤下线：刷新也救不回来，别多发一次 /auth/refresh。
+      if (code === 40106) {
+        clearAccessToken()
+        error.message = '该账号已在其他终端登录，请重新登录'
+        unauthorizedHandler?.()
+        return Promise.reject(error)
+      }
+
       // 先尝试一次续期再重放：令牌 30 分钟到期是常态，不该直接踢人
       if (tokenRefresher && config && config._retryAfterRefresh !== true) {
         config._retryAfterRefresh = true

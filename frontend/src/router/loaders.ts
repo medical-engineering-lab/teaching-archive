@@ -18,6 +18,9 @@
 export type RouteLoaderKey =
   | '/dashboard'
   | '/archives'
+  | '/archive-check'
+  | '/archive-check/stats'
+  | '/backup'
   | '/task-center'
   | '/statistics'
   | '/org-permission'
@@ -36,6 +39,9 @@ export type RouteLoaderKey =
 export const routeLoaders: Record<RouteLoaderKey, () => Promise<unknown>> = {
   '/dashboard': () => import('@/views/DashboardView.vue'),
   '/archives': () => import('@/views/ArchivesView.vue'),
+  '/archive-check': () => import('@/views/ArchiveCheckView.vue'),
+  '/archive-check/stats': () => import('@/views/ArchiveCheckStatsView.vue'),
+  '/backup': () => import('@/views/BackupView.vue'),
   '/task-center': () => import('@/views/TaskCenterView.vue'),
   '/statistics': () => import('@/views/StatisticsView.vue'),
   '/org-permission': () => import('@/views/OrgPermissionView.vue'),

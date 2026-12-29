@@ -26,22 +26,23 @@ function maintenanceDetail(over: Partial<ArchiveDetail> = {}): ArchiveDetail {
   } as unknown as ArchiveDetail
 }
 
-describe('Phase 78 §2.1 归档后分流（TeacherArchiveTabs）', () => {
-  const raw = source('./components/TeacherArchiveTabs.vue')
+describe('Phase 78 §2.1 归档后分流（Phase 245 后由 utils/myArchives 承担）', () => {
+  // Phase 245：合并 / 分桶从组件搬到 `utils/myArchives.ts`（工作台与档案中心共用同一份）
+  const merge = source('./utils/myArchives.ts')
 
-  it('维护档案按**档案状态**分流：archived → 已归档，draft → 我维护中', () => {
-    expect(raw).toContain('function isArchivedRow(item: MaintenanceItem): boolean {')
-    expect(raw).toContain("item.archive_status === 'archived'")
-    expect(raw).toContain("if (item.archive_status === 'archived') continue")
+  it('维护档案也按**档案状态**分流：archived 不落「待填报」', () => {
+    // 两处构建分支都把后端下发的 archive_status 透给统一桶函数
+    expect(merge).toContain('archiveLiveStatus: item.archive_status')
+    expect(merge).toContain('archiveLiveStatus: item?.archive_status')
+    // 不再按材料状态单独判归档（漂移时错位的就是这条判据）
+    expect(merge).not.toContain("item.status === 'archived'")
   })
 
-  it('旧口径注释（「维护档案改为在『我维护中的档案』展示，这里只留项目档案」）已改掉', () => {
-    expect(raw).not.toContain('维护档案改为在「我维护中的档案」按逻辑档案展示，这里只留项目档案')
-    expect(raw).toContain('Phase 78 §2.1 **口径变更**')
-  })
-
-  it('维护档案归档时间回落材料提交时间（没有档案级 reviewed_at）', () => {
-    expect(raw).toContain("row.reviewed_at ?? row.submitted_at ?? '—'")
+  it('弃用「归档时间回落材料提交时间」：卡片第二行只留负责人 / 截止', () => {
+    // 卡片改由 `buildFromArchive` / `buildFromItem` 现拼 meta，
+    // archived 行不再铺提交时间（时间线在详情抽屉的「时间线」页签里）
+    expect(merge).not.toContain('row.reviewed_at ?? row.submitted_at')
+    expect(merge).toContain('截止：')
   })
 })
 
@@ -98,6 +99,8 @@ describe('Phase 78 §2.4 归档修改走审核（口径 (B)）', () => {
     expect(raw).not.toContain('isArchivedMaintenance')
     expect(raw).not.toContain('onSaveAndSubmitMaterial')
     expect(raw).toContain('保存并返回')
-    expect(raw).toContain('提交、审核、废弃均在详情页完成')
+    // Phase 254：那句灰色说明按用户口径删了，改钉**口径注释 + 行为**（填报页只落草稿）
+    expect(raw).toContain('提交 / 审核 / 废弃都在详情页做')
+    expect(raw).toContain('onSaveAndReturn')
   })
 })

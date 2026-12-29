@@ -59,7 +59,8 @@ const {
  * ```text
  * 教师：       工作台 / 档案中心（四页签：档案填报 · 维护档案 · 已提交 · 已归档）
  *                  / 手动上传（/archives?manual=1，archive:create）
- * 教研室管理员： 工作台 / 项目中心（扁平，无子菜单）/ 档案中心 / 统计分析 / 人员与组织 / 表格配置
+ * 教研室管理员： 工作台 / 项目中心（扁平，无子菜单）/ 档案中心 / 统计分析 / 人员与组织
+ *                  （2026-12-01：去掉「表格配置」，表目录维护归学院管理员与超管）
  * 学院管理员：   工作台 / 项目管理（扁平，无子菜单）/ 档案中心 / 统计分析 / 人员与组织 / 表格配置
  * 超级管理员：   档案中心 / 统计分析
  *                  / 基础配置（组织与人员 · 配置中心）
@@ -355,7 +356,11 @@ onBeforeUnmount(() => {
     <RouteProgress />
 
     <el-aside :width="appStore.sidebarCollapsed ? '64px' : '220px'" class="layout-aside">
-      <div class="layout-logo">TAMS</div>
+      <!-- 2026-12-04（用户口径）：左上角标题改成中文全称，下面小字标注项目资助编号 -->
+      <div class="layout-logo" :class="{ 'is-collapsed': appStore.sidebarCollapsed }">
+        <span class="logo-title">{{ appStore.sidebarCollapsed ? '档案' : '教学档案管理系统' }}</span>
+        <span v-if="!appStore.sidebarCollapsed" class="logo-sub">项目受到SJGZB2026100支持</span>
+      </div>
       <el-menu
         :default-active="activeMenu"
         :collapse="appStore.sidebarCollapsed"
@@ -494,11 +499,38 @@ onBeforeUnmount(() => {
 
 .layout-logo {
   height: 56px;
-  line-height: 56px;
-  text-align: center;
-  font-weight: 600;
-  letter-spacing: 2px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  gap: 1px;
   border-bottom: 1px solid #ebeef5;
+  padding: 0 8px;
+  box-sizing: border-box;
+}
+
+.logo-title {
+  font-size: 15px;
+  font-weight: 600;
+  letter-spacing: 1px;
+  line-height: 20px;
+  white-space: nowrap;
+}
+
+/* 项目资助编号：字号更小、颜色更淡，跟在标题下面一行 */
+.logo-sub {
+  font-size: 10px;
+  font-weight: 400;
+  line-height: 12px;
+  color: #909399;
+  white-space: nowrap;
+  transform: scale(0.95);
+  transform-origin: center;
+}
+
+.layout-logo.is-collapsed .logo-title {
+  font-size: 14px;
+  letter-spacing: 0;
 }
 
 .layout-header {

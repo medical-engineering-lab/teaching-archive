@@ -73,6 +73,14 @@ def _archive_conditions(
     conditions: list[ColumnElement[bool]] = [
         Archive.deleted_at.is_(None),
         Archive.status != "void",
+        # 2026-12-23 用户口径：停用栏目（如 T18-4）的存量档案在「各个端」隐藏 ——
+        # 统计（工作台指标 / 统计页 / 缺失清单）与档案列表同一口径。
+        Archive.category_id.in_(
+            select(ArchiveCategory.id).where(
+                ArchiveCategory.deleted_at.is_(None),
+                ArchiveCategory.status == 1,
+            )
+        ),
     ]
     if spec_clauses is not None:
         conditions.append(visibility_condition(spec_clauses))

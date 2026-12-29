@@ -456,26 +456,43 @@ def test_render_table19_dual_matrix() -> None:
     assert "正高职-学时" in [c.text for c in tables[1].rows[0].cells]
 
 
-def test_render_table77_composite_multi_block() -> None:
-    """表77 composite：两个矩阵区块（图书 + 期刊）。
+def test_render_table77_book_catalog_rows() -> None:
+    """表 77（Phase 262）：按《2025图书目录-评估完整.doc》重设计成**重复表** —— 一行一本书。
 
-    Phase 208：`plan` 字段下线 —— 源表只有「图书」「期刊」两张物理表，
-    「图书资料建设计划」属于表 78，是 Phase 177 归属修正后遗留的误归属字段。
-    历史 `content.plan` 仍留在库里可审计，但**不再进 PDF**（下面显式传入，
-    断言它一个字都不出现）。
+    源文档是一张 304 行 × 6 列的清单（序号/名称/主编/出版社/出版日期/种类），
+    所以这里的断言也按"行"来：书名、主编、种类都要落在同一张合成表里。
+    「序号」由行号生成，不设字段（Phase 230/253 口径）。
     """
     doc = _render_bytes(
         "77",
-        str(FormType.COMPOSITE),
+        str(FormType.REPEATING),
         {
-            "cells": {"册数__公共图书": "12"},
-            "plan": "继续扩充专业图书。",
+            "rows": [
+                {
+                    "name": "数据库系统概论",
+                    "editor": "王珊",
+                    "publisher": "高等教育出版社",
+                    "publish_date": "2008.04",
+                    "category": "专业图书",
+                },
+                {
+                    "name": "Photoshop 图像处理",
+                    "editor": "李四",
+                    "publisher": "机械工业出版社",
+                    "publish_date": "2020.11",
+                    "category": "公共图书",
+                },
+            ]
         },
     )
     titles = [p.text for p in doc.paragraphs]
-    assert "图书资料统计（册数）" in titles
-    assert "期刊订阅统计" in titles
-    assert "思路、目标、措施" not in titles
-    assert "图书资料建设计划" not in titles
-    assert all("继续扩充专业图书。" not in paragraph.text for paragraph in doc.paragraphs)
-    assert len(doc.tables) == 2
+    # `_render_bytes` 传的表名是「测试」，所以只钉表号
+    assert any("77" in text for text in titles)
+    # 所有单元格拼起来找关键字：合成行表里"一行一条"才会出现下面这些组合
+    body = "\n".join(
+        cell.text for table in doc.tables for row in table.rows for cell in row.cells
+    )
+    for expect in ("名称", "主编", "出版社", "出版日期", "种类"):
+        assert expect in body, f"表头缺少「{expect}」"
+    for expect in ("数据库系统概论", "王珊", "2008.04", "专业图书", "Photoshop 图像处理"):
+        assert expect in body, f"内容缺少「{expect}」"

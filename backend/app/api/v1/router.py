@@ -11,6 +11,7 @@ from fastapi import APIRouter
 
 from app.api.v1.endpoints import (
     academic_years,
+    archive_check,
     archive_entries,
     archives,
     auth,
@@ -46,6 +47,10 @@ api_router.include_router(tasks.router)
 api_router.include_router(notifications.router)
 api_router.include_router(maintenance.router)
 api_router.include_router(review_grants.router)
+# Phase 346：档案检查打分（/archive-check/*、/archives/{id}/check-score）
+# ⚠️ 必须排在 archives 之前 —— 见 endpoints/archive_check.py 顶部关于
+# `/archives/{archive_id}` 吞路径的说明。
+api_router.include_router(archive_check.router)
 api_router.include_router(archives.router)
 # Phase 64：维护档案「年度记录 + 内容版本」端点（/archives/{id}/entries、/archive-entries/*）
 api_router.include_router(archive_entries.router)

@@ -47,7 +47,7 @@
  * `archive_version` 那条链不再出现在本页签，也不再接收文件版本的两个 prop
  * （文件版本元数据列表 / 删除档位）。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, reactive, ref, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   deleteEntryRevision,
@@ -66,6 +66,9 @@ import { entryRevisionTypeLabel } from '@/utils/entryContent'
 import { usePdfPreview } from '@/composables/usePdfPreview'
 import { notifyError } from '@/utils/notify'
 import RevisionPdfCompareDialog from '@/components/RevisionPdfCompareDialog.vue'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
+import { useClientTableSort } from '@/composables/useTableSort'
 
 /** Phase 156：预览统一走全局弹窗（`MainLayout` 挂的唯一实例）。 */
 const pdfPreview = usePdfPreview()
@@ -159,6 +162,14 @@ function visibleRevisions(group: MaterialGroup): ArchiveEntryRevision[] {
     : group.revisions.slice(0, RECENT_LIMIT)
 }
 
+/** 2026-12-22：展开后的材料版本表同样分页（每组各自一页）。 */
+const revisionGroupPages = reactive<Record<number, number>>({})
+function pagedRevisions(group: MaterialGroup): ArchiveEntryRevision[] {
+  const rows = visibleRevisions(group)
+  const page = clampPage(revisionGroupPages[group.entry_id] ?? 1, rows.length, legacyPageSize.value)
+  return slicePage(rows, page, legacyPageSize.value)
+}
+
 /** 某材料组被折叠掉的条数（`0` = 不显示「查看更多」）。 */
 function hiddenCount(group: MaterialGroup): number {
   return Math.max(group.revisions.length - RECENT_LIMIT, 0)
@@ -184,6 +195,23 @@ const visibleArchiveRevisions = computed<ArchiveRevisionRow[]>(() => {
     : archiveRevisions.value
   return isExpanded(ARCHIVE_REVISIONS_KEY) ? rows : rows.slice(0, RECENT_LIMIT)
 })
+
+/* 整档记录分页（Phase 264）：每页 20 行，与全站同一套 TablePager。
+   Phase 348：列头排序作用于全量 visibleArchiveRevisions，再分页切片。 */
+const { onSortChange: onArchiveRevisionSortChange, sortedRows: sortedArchiveRevisions } =
+  useClientTableSort<ArchiveRevisionRow>(visibleArchiveRevisions)
+const legacyPage = ref(1)
+const { pageSize: legacyPageSize } = useTablePageSize()
+const pagedArchiveRevisions = computed(() =>
+  slicePage(sortedArchiveRevisions.value, legacyPage.value, legacyPageSize.value),
+)
+watch(
+  () => visibleArchiveRevisions.value.length,
+  (total) => {
+    legacyPage.value = clampPage(legacyPage.value, total, legacyPageSize.value)
+  },
+)
+
 const hiddenArchiveRevisionCount = computed(() =>
   Math.max(archiveRevisions.value.length - RECENT_LIMIT, 0),
 )
@@ -493,20 +521,26 @@ function openRevisionCompare(group: MaterialGroup): void {
     -->
     <template v-if="isProject && archiveRevisions.length > 0">
       <div class="legacy-title">整档提交与回退记录</div>
-      <el-table v-loading="loading" :data="visibleArchiveRevisions" border size="small">
-        <el-table-column label="版本" width="100">
+      <el-table
+        v-loading="loading"
+        :data="pagedArchiveRevisions"
+        border
+        size="small"
+        @sort-change="onArchiveRevisionSortChange"
+      >
+        <el-table-column prop="revision_no" label="版本" width="100" sortable="custom">
           <template #default="{ row }">
             v{{ row.revision_no }}
             <el-tag v-if="row.is_current" size="small" type="success" effect="plain">当前</el-tag>
           </template>
         </el-table-column>
-        <el-table-column label="类型" width="90">
+        <el-table-column prop="change_type" label="类型" width="90" sortable="custom">
           <template #default="{ row }">{{ entryRevisionTypeLabel(row.change_type) }}</template>
         </el-table-column>
-        <el-table-column label="操作人" width="130">
+        <el-table-column prop="created_by_name" label="操作人" width="130" sortable="custom">
           <template #default="{ row }">{{ row.created_by_name ?? '—' }}</template>
         </el-table-column>
-        <el-table-column prop="created_at" label="时间" width="180" />
+        <el-table-column prop="created_at" label="时间" width="180" sortable="custom" />
         <el-table-column label="备注" min-width="140" show-overflow-tooltip>
           <template #default="{ row }">{{ row.note ?? '—' }}</template>
         </el-table-column>
@@ -533,6 +567,7 @@ function openRevisionCompare(group: MaterialGroup): void {
           <div>尚无旧档案级历史</div>
         </template>
       </el-table>
+      <TablePager v-model:page="legacyPage" :total="visibleArchiveRevisions.length" />
 
       <!-- Phase 89 §3 组尾：N > 5 时「查看更多（N-5）」→ 展开全部 → 「收起」 -->
       <div v-if="hiddenArchiveRevisionCount > 0" class="group-more">
@@ -557,7 +592,7 @@ function openRevisionCompare(group: MaterialGroup): void {
           </el-tag>
         </template>
 
-        <el-table :data="visibleRevisions(group)" border size="small">
+        <el-table :data="pagedRevisions(group)" border size="small">
           <el-table-column label="版本" width="100">
             <template #default="{ row }">
               v{{ row.revision_no }}
@@ -610,6 +645,12 @@ function openRevisionCompare(group: MaterialGroup): void {
           </el-table-column>
           <template #empty>尚无内容版本</template>
         </el-table>
+        <TablePager
+          v-if="isExpanded(groupKeyOf(group.entry_id))"
+          :page="clampPage(revisionGroupPages[group.entry_id] ?? 1, group.revisions.length, legacyPageSize)"
+          :total="group.revisions.length"
+          @update:page="revisionGroupPages[group.entry_id] = $event"
+        />
 
         <!-- Phase 89 §3 组尾：N > 5 时「查看更多（N-5）」→ 展开该组全部 → 「收起」；
              展开后仍是**全部历史**，没有任何版本被删 -->

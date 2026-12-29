@@ -32,6 +32,26 @@ vi.mock('@/api/maintenance', () => ({
   cancelProject: vi.fn(async () => ({})),
 }))
 vi.mock('@/api/forms', () => ({ listForms: vi.fn(async () => []) }))
+// Phase 310：组件在 loadProgress 里 await 当前学年（真实 composable 会发请求，导致 loading 迟迟不结束）
+vi.mock('@/composables/useCurrentAcademicYear', async () => {
+  const { ref } = await import('vue')
+  return {
+    useCurrentAcademicYear: () => ({
+      startYear: ref(2026),
+      years: ref([]),
+      load: async () => {},
+    }),
+  }
+})
+// Phase 309：组件在 loadProgress 里还会拉「本学年已添加档案」，这里给个空结果。
+// 只 mock 组件真正用到的 5 个函数（整体 importActual 会因循环依赖炸掉）。
+vi.mock('@/api/archives', () => ({
+  searchArchives: vi.fn(async () => ({ items: [], total: 0 })),
+  fetchAnnualTaskCategories: vi.fn(async () => []),
+  previewAnnualTask: vi.fn(async () => null),
+  publishAnnualTask: vi.fn(async () => ({ year: 2026, targets: [], total: 0, created: 0, skipped: 0, archive_ids: [] })),
+  purgeAnnualTaskDrafts: vi.fn(async () => ({ deleted: 0, kept: 0 })),
+}))
 vi.mock('@/api/organization', () => ({ listRooms: vi.fn(async () => []) }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({
@@ -140,19 +160,16 @@ describe('CollegeProjectPanel（Phase 79 界面整改）', () => {
     expect(wrapper.text()).toContain('暂无项目')
   })
 
-  it('点「+ 项目下发」→ 打开 AppFormDialog（不点遮罩关）', async () => {
+  // Phase 324（2026-12-04 用户口径）：项目下发整体下线，下发统一走「发布学年档案任务」
+  it('「+ 项目下发」入口与弹窗都已移除', async () => {
     const wrapper = factory()
     await flushPromises()
     const btn = wrapper.findAll('button').find((b) => b.text().includes('项目下发'))
-    expect(btn).toBeTruthy()
-    await btn!.trigger('click')
-    await flushPromises()
-
-    expect(wrapper.findComponent(AppFormDialog).exists()).toBe(true)
-    expect(wrapper.find('.el-dialog__title').text()).toBe('项目下发')
-    const dialog = wrapper.findComponent({ name: 'ElDialog' })
-    expect(dialog.props('closeOnClickModal')).toBe(false)
-    expect(dialog.props('closeOnPressEscape')).toBe(false)
+    expect(btn).toBeUndefined()
+    const raw = source()
+    expect(raw).not.toContain('dispatchVisible')
+    expect(raw).not.toContain('submitDispatch')
+    expect(raw).not.toContain('title="项目下发"')
   })
 
 
@@ -247,25 +264,53 @@ describe('CollegeProjectPanel（Phase 79 界面整改）', () => {
     expect(cards[4].text()).toContain('待审核')
   })
 
-  it('发布成功 → 关闭弹窗 + 刷新进度', async () => {
+  // Phase 306（2026-12-04 用户口径）：发布学年任务之后，列表下面要有一张结果统计表
+  it('发布学年任务后，列表下方显示「发布成功」统计表', async () => {
     const wrapper = factory()
     await flushPromises()
-    // 直接置表单值（等价于用户填完）后调用发布逻辑
     const setup = (wrapper.vm as unknown as { $: { setupState: Record<string, unknown> } }).$
       .setupState
-    const form = setup.form as { title: string; description: string }
-    form.title = '2026-2027 学年课程建设档案'
-    setup.theme = 'S1'
-    setup.mode = 'attach'
-    setup.dispatchVisible = true
+
+    setup.annualResult = {
+      year: 2027,
+      total: 188,
+      created: 94,
+      skipped: 94,
+      archive_ids: [],
+      targets: [
+        {
+          department_id: 1,
+          department_name: '医学信息学系',
+          is_college: true,
+          total: 94,
+          existing: 94,
+          missing: 0,
+          created: 0,
+          skipped: 94,
+        },
+        {
+          department_id: 2,
+          department_name: '计算机应用教研室',
+          is_college: false,
+          total: 94,
+          existing: 0,
+          missing: 94,
+          created: 94,
+          skipped: 0,
+        },
+      ],
+    }
     await flushPromises()
 
-    const before = mocks.listProjects.mock.calls.length
-    await (setup.submitDispatch as () => Promise<void>)()
+    const text = wrapper.text()
+    expect(text).toContain('发布成功')
+    expect(text).toContain('2027 学年档案任务')
+    expect(text).toContain('计算机应用教研室')
+    expect(text).toContain('94')
+    // 收起后不再显示
+    const vm = wrapper.vm as unknown as { $: { setupState: Record<string, unknown> } }
+    vm.$.setupState.annualResult = null
     await flushPromises()
-
-    expect(mocks.createProject).toHaveBeenCalledTimes(1)
-    expect(setup.dispatchVisible).toBe(false)
-    expect(mocks.listProjects.mock.calls.length).toBeGreaterThan(before)
+    expect(wrapper.text()).not.toContain('发布成功')
   })
 })

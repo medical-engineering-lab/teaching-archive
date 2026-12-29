@@ -474,6 +474,7 @@ async def list_self_assignments(
     year: Annotated[int | None, Query(ge=2000, le=2100)] = None,
     term: Annotated[int | None, Query(ge=0, le=2)] = None,
     include_archived: Annotated[bool, Query()] = False,
+    archive_scope: Annotated[str | None, Query(max_length=20)] = None,
     session: AsyncSession = Depends(get_session),
     principal: Principal = Depends(_self_view),
     page: Annotated[int, Query(ge=1)] = 1,
@@ -486,6 +487,7 @@ async def list_self_assignments(
         year=year,
         term=term,
         include_archived=include_archived,
+        archive_scope=archive_scope,
         page=page,
         page_size=page_size,
     )

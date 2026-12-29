@@ -100,6 +100,8 @@ class OrgRead(BaseModel):
 
     id: int
     type: DepartmentType
+    #: Phase 307：院系 `COLLEGE` / 教研室 `TEACHING` / 职能部门 `FUNCTIONAL`
+    kind: str | None = None
     parent_id: int | None = None
     name: str
     code: str

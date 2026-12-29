@@ -316,6 +316,16 @@ export interface ArchiveQuery {
   source?: string
   /** Phase 34：MAINTENANCE=维护档案 / PROJECT=项目档案 */
   archive_type?: string
+  /**
+   * Phase 327（档案检查页）：`college` = 院系档案（`department_id == college_id`）、
+   * `department` = 教研室档案。
+   */
+  scope_kind?: 'college' | 'department'
+  /**
+   * Phase 346（档案检查）：按检查评级筛选。
+   * `unrated` = 还没打分；`A/B/C/D` = 只看该等级。
+   */
+  check_level?: 'unrated' | 'A' | 'B' | 'C' | 'D'
   conversion_status?: string
   include_deleted?: boolean
   created_from?: string
@@ -403,6 +413,36 @@ export async function searchArchives(query: ArchiveQuery = {}): Promise<PageData
   return unwrap(response.data)
 }
 
+/**
+ * 档案状态汇总（Phase 246）：工作台指标卡与档案中心**同一套筛选条件**下的条数。
+ *
+ * 后端不是另写一套统计 SQL，而是把 `/archives` 的条件逐个状态各 count 一次，
+ * 所以「工作台卡片」与「档案中心 共 N 条」不可能漂。
+ *
+ * `year` 要与档案中心默认视图一致（当前学年），否则卡片和列表就是两个范围。
+ */
+export interface ArchiveStatusSummary {
+  year: number | null
+  archive_type: string | null
+  total: number
+  draft: number
+  submitted: number
+  archived: number
+  /** 派生口径：draft + submitted + rejected（与档案中心「未归档」筛选项同一个值） */
+  unarchived: number
+}
+
+export async function fetchArchiveStatusSummary(params: {
+  year?: number | null
+  archive_type?: 'MAINTENANCE' | 'PROJECT'
+  include_deleted?: boolean
+} = {}): Promise<ArchiveStatusSummary> {
+  const response = await http.get<ApiEnvelope<ArchiveStatusSummary>>('/archives/status-summary', {
+    params,
+  })
+  return unwrap(response.data)
+}
+
 
 /**
  * Phase 75 §2.2：**整档「提交」**（维护档案免审直通归档）。
@@ -411,6 +451,48 @@ export async function searchArchives(query: ArchiveQuery = {}): Promise<PageData
  * （已归档时后端返回 200 + 当前详情，不重复生成）。
  * 不复用 `PATCH /archives/{id}` —— 那条是项目档案的状态流转闸门。
  */
+/**
+ * 复制上一年度档案（Phase 266）：把上一年同栏目档案的内容 / 文件补进当前档案里**还空着**的材料。
+ *
+ * 后端只补空材料（已有内容或已有附件的跳过），所以可以放心点第二次 —— 不会覆盖。
+ */
+export interface CopyPreviousYearResult {
+  source_archive_id: number
+  source_year: number
+  source_archive_no: string
+  copied_items: number
+  copied_contents: number
+  copied_attachments: number
+  skipped_items: number
+}
+
+/** 汇总教研室档案的结果（Phase 273）。 */
+export interface AggregateDepartmentsResult {
+  source_count: number
+  merged_archives: number[]
+  skipped_archives: number[]
+  merged_rows: number
+  merged_files: number
+}
+
+/**
+ * 汇总各教研室的同类档案（Phase 273）：把本院同栏目、同学年、其它教研室的**已填**内容与文件
+ * **追加**进这份院系级档案。已汇总过的源档案会跳过（幂等）。
+ */
+export async function aggregateDepartments(archiveId: number): Promise<AggregateDepartmentsResult> {
+  const response = await http.post<ApiEnvelope<AggregateDepartmentsResult>>(
+    `/archives/${archiveId}/aggregate-departments`,
+  )
+  return unwrap(response.data)
+}
+
+export async function copyPreviousYearArchive(archiveId: number): Promise<CopyPreviousYearResult> {
+  const response = await http.post<ApiEnvelope<CopyPreviousYearResult>>(
+    `/archives/${archiveId}/copy-previous-year`,
+  )
+  return unwrap(response.data)
+}
+
 export async function submitMaintenanceArchive(archiveId: number): Promise<ArchiveDetail> {
   const response = await http.post<ApiEnvelope<ArchiveDetail>>(
     `/archives/${archiveId}/submit-maintenance`,
@@ -754,6 +836,64 @@ export interface ArchiveBatchAssignResult {
  * 后端逐条尽力而为（每条独立 SAVEPOINT）：某条在审核中 / 已作废 / 未认领时
  * 只跳过那一条，其余照常完成，失败原因在 `failed` 里逐条回传。
  */
+/** 批量取消分配的逐条结果（Phase 268）：与批量分配同构。 */
+export interface ArchiveBatchUnassignResult {
+  total: number
+  unassigned: number[]
+  skipped: number[]
+  failed: { archive_id: number; name?: string | null; reason: string; code?: number | null }[]
+}
+
+/**
+ * 批量取消分配（Phase 268）：把勾选的档案退回**未分配池**，之后可重新分配。
+ *
+ * 后端逐条尽力而为 —— 审核中 / 已作废 / 已有填报内容的会进 `failed`（带原因）。
+ */
+export async function batchUnassignArchives(
+  archiveIds: number[],
+): Promise<ArchiveBatchUnassignResult> {
+  const response = await http.post<ApiEnvelope<ArchiveBatchUnassignResult>>(
+    '/archives/batch-unassign',
+    { archive_ids: archiveIds },
+  )
+  return unwrap(response.data)
+}
+
+/* ---------------------------------------------------------------- 备份 / 还原 */
+
+/**
+ * 下载档案备份包（Phase 279）：**自己数据范围内**的档案 + 材料 + 填报内容 + 附件原件，
+ * 打成一个 ZIP（`manifest.json` + `files/…`）。
+ */
+export async function exportArchiveBackup(year?: number | null): Promise<Blob> {
+  const response = await http.get<Blob>('/archives/backup/export', {
+    responseType: 'blob',
+    params: { year: year ?? undefined },
+  })
+  return response.data
+}
+
+export interface ArchiveRestoreResult {
+  restored: string[]
+  skipped: { archive_no: string; reason: string }[]
+  files_written: number
+}
+
+/**
+ * 导入备份包（Phase 279）：按 `archive_no` 判重（已存在跳过）、只还原自己范围内的，
+ * 档案流程态统一还原为草稿。
+ */
+export async function restoreArchiveBackup(file: File): Promise<ArchiveRestoreResult> {
+  const form = new FormData()
+  form.append('file', file)
+  const response = await http.post<ApiEnvelope<ArchiveRestoreResult>>(
+    '/archives/backup/restore',
+    form,
+    { headers: { 'Content-Type': 'multipart/form-data' } },
+  )
+  return unwrap(response.data)
+}
+
 export async function batchAssignArchives(
   archiveIds: number[],
   responsibleUserId: number,
@@ -802,16 +942,62 @@ export interface AnnualTaskPublishResult {
  * 2026-11-19 用户口径（第二轮）：发布人是**院系负责人**，一次覆盖本院多个教研室，
  * 因此入参是 `departmentIds` 列表 + `includeCollege` 开关，不是单个教研室。
  */
+/** 学年任务可选栏目（Phase 277）：末级栏目清单，给「逐教研室选栏目」用。 */
+export interface AnnualTaskCategory {
+  id: number
+  code: string | null
+  name: string | null
+  entry_mode: string | null
+}
+
+export async function fetchAnnualTaskCategories(): Promise<AnnualTaskCategory[]> {
+  const response = await http.get<ApiEnvelope<AnnualTaskCategory[]>>(
+    '/archives/annual-task/categories',
+  )
+  return unwrap(response.data)
+}
+
+/**
+ * 每个教研室**各自做哪些栏目**（Phase 277）。
+ *
+ * 键是 department_id，值是 category_id 列表；**没给某个室 = 那个室做全部末级栏目**
+ * （老口径），给了就只做列表里的那些 —— 解决"有的室做全部、有的室只做一部分"。
+ */
+export type AnnualTaskCategoryScope = Record<number, number[]>
+
 export async function previewAnnualTask(
   year: number,
   departmentIds: number[],
   includeCollege = false,
+  departmentCategories?: AnnualTaskCategoryScope,
 ): Promise<AnnualTaskPreview> {
   const response = await http.get<ApiEnvelope<AnnualTaskPreview>>('/archives/annual-task/preview', {
-    params: { year, department_ids: departmentIds, include_college: includeCollege },
+    params: {
+      year,
+      department_ids: departmentIds,
+      include_college: includeCollege,
+      // GET 不带 body，逐室栏目范围走 JSON 查询串（后端 `_parse_department_categories` 解析）
+      department_categories: departmentCategories
+        ? JSON.stringify(departmentCategories)
+        : undefined,
+    },
     // axios 默认把数组序列化成 `a[]=1&a[]=2`，FastAPI 的 list[int] Query 认的是重复 key
     paramsSerializer: { indexes: null },
   })
+  return unwrap(response.data)
+}
+
+/**
+ * 删除学年任务铺出来的**未填报草稿**（Phase 302）：只删本学年、`draft`、无填报痕迹的；
+ * 软删，可恢复。返回 `{deleted, kept}`。
+ */
+export async function purgeAnnualTaskDrafts(
+  year: number,
+  dryRun = false,
+): Promise<{ deleted: number; kept: number; archive_ids?: number[] }> {
+  const response = await http.post<
+    ApiEnvelope<{ deleted: number; kept: number; archive_ids?: number[] }>
+  >('/archives/annual-task/purge-drafts', null, { params: { year, dry_run: dryRun } })
   return unwrap(response.data)
 }
 
@@ -819,12 +1005,19 @@ export async function publishAnnualTask(
   year: number,
   departmentIds: number[],
   includeCollege = false,
+  departmentCategories?: AnnualTaskCategoryScope,
+  options: { reassignExisting?: boolean } = {},
 ): Promise<AnnualTaskPublishResult> {
   const response = await http.post<ApiEnvelope<AnnualTaskPublishResult>>(
     '/archives/annual-task/publish',
-    null,
+    departmentCategories ? { department_categories: departmentCategories } : null,
     {
-      params: { year, department_ids: departmentIds, include_college: includeCollege },
+      params: {
+        year,
+        department_ids: departmentIds,
+        include_college: includeCollege,
+        reassign_existing: options.reassignExisting ?? false,
+      },
       paramsSerializer: { indexes: null },
     },
   )

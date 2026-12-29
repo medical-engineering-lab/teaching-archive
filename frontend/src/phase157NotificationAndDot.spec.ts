@@ -227,10 +227,12 @@ describe('页签红点口径（Phase 158 起：只有小圆点、没有数字）
     }
   })
 
-  it('两处都改用统一的小圆点组件 TabDot', () => {
-    expect(TEACHER_TABS).toContain("from '@/components/TabDot.vue'")
+  it('任务中心仍然用统一的小圆点组件 TabDot', () => {
+    // Phase 244：教师端四页签合并成「我的档案」，页签红点随之整体下线（没有页签可点灯），
+    // 故本组件不再引用 TabDot —— 反向断言在这里钉住，防止把小圆点又挂回来。
+    expect(TEACHER_TABS).not.toContain("from '@/components/TabDot.vue'")
+    expect(TEACHER_TABS).not.toContain('<TabDot')
     expect(TASK_CENTER).toContain("from '@/components/TabDot.vue'")
-    expect(TEACHER_TABS).toContain('<TabDot :show=')
     expect(TASK_CENTER).toContain('<TabDot :show=')
   })
 

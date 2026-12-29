@@ -7,7 +7,7 @@
  *    `ArchiveCompactRow`，**不再保留**「详情」按钮与 `⋯` 菜单；
  * 2. 操作按对象分类：配置类 → 卡片；档案类 → 详情；批量 → 列表顶部；
  * 3. 交互铁律：点空白区打开详情，点复选框 / 操作按钮不外溢，禁用按钮不打开，键盘可开；
- * 4. 教师端只改展示形态，三页签与既有能力不变。
+ * 4. 教师端只改展示形态，既有能力不变（Phase 244 起页签合并成状态卡，能力仍然不变）。
  */
 import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
@@ -116,43 +116,34 @@ describe('Phase 152 §1：配置类操作留在卡片', () => {
   })
 })
 
-describe('Phase 152 §3-B/C：教师端只改形态，能力不变', () => {
-  it('四个页签保留', () => {
+describe('Phase 244（局部取代 Phase 152 §3-B/C）：教师端四页签合并成一个「我的档案」', () => {
+  it('不再有四个页签，改成「状态卡 + 学年下拉 + 一个列表」', () => {
     const tpl = renderArea(TEACHER)
-    // 2026-11-18：新增「档案填报」（name=assigned）并排到第一；「我维护中的档案」改名「维护档案」
+    // Phase 244（2026-12-01 用户裁决）：assigned/pending/submitted/archived 四页签整体下线，
+    // 用四张状态卡（应报/待填报/审核中/已归档）表达同一件事，避免「页签 3 条、卡片说 5 条」。
     for (const name of ['assigned', 'pending', 'submitted', 'archived']) {
-      expect(tpl).toContain(`name="${name}"`)
+      expect(tpl).not.toContain(`name="${name}"`)
     }
-    expect(tpl).toContain('档案填报')
-    expect(tpl).toContain('维护档案')
-    expect(tpl).toContain('已提交')
-    expect(tpl).toContain('已归档')
+    expect(tpl).not.toContain('<el-tabs')
+    expect(tpl).toContain('我的档案')
+    expect(tpl).toContain('class="stat-cell"')
   })
 
-  it('教师端没有配置类操作；未归档可撤销，已归档可下载', () => {
+  it('能力没丢：未归档可撤销，已归档可下载；仍无配置类操作', () => {
     const tpl = renderArea(TEACHER)
     for (const label of ['改派', '催办', '修改配置', '删除记录']) {
       expect(tpl).not.toContain(label)
     }
-    expect(tpl.match(/#actions/g)?.length ?? 0).toBe(2)
     expect(tpl).toContain('data-action="download"')
     expect(tpl).toContain('data-action="revoke"')
-  })
-
-  it('点卡片进详情：三个页签各自落到既有 emit 入口', () => {
-    const tpl = renderArea(TEACHER)
-    expect(tpl).toContain('@open="onPendingRowClick(row)"')
-    expect(tpl).toContain('@open="onSubmittedRowClick(row)"')
-    expect(tpl).toContain('@open="onArchivedRowClick(row)"')
-  })
-
-  it('已归档页签的「下载」回到卡片（Phase 168 改向）', () => {
-    const tpl = renderArea(TEACHER)
-    expect(tpl).toContain('data-action="download"')
-    expect(tpl).toContain('下载')
-    // 文案铁律：只能是「下载」，不许写「下载整档」
-    expect(tpl).not.toContain('下载整档')
+    // 下载是真下载（整档打包），不是跳详情；文案铁律仍是「下载」
     expect(TEACHER).toContain('downloadArchiveBundleToFile(')
+    expect(tpl).not.toContain('下载整档')
+  })
+
+  it('点行统一落到 emit(open-archive-tab, id, content)（唯一一份详情抽屉）', () => {
+    expect(renderArea(TEACHER)).toContain('@open="openRow(row)"')
+    expect(TEACHER).toContain("emit('open-archive-tab', row.archiveId, 'content')")
   })
 })
 
@@ -164,7 +155,8 @@ describe('Phase 152 §3-D：管理端「卡片 + 批量」', () => {
     expect(tpl).toContain(':model-value="allSelected"')
     expect(CENTER).toContain('onBatchDownload')
     expect(CENTER).toContain('onBatchDelete')
-    expect(CENTER).toContain('onBatchPurge')
+    // Phase 274：「批量永久删除」下线（永久删除只剩行内单条）
+    expect(CENTER).not.toContain('onBatchPurge')
   })
 
   it('单条保留下载 / 恢复 / 删除 / 永久删除，详情抽屉不再承载', () => {

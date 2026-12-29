@@ -1,7 +1,0 @@
-#!/bin/bash
-source /mnt/h/档案/.wsl_env
-PID=$(pgrep -f "uvicorn app.main" | head -1)
-while IFS= read -r -d '' kv; do export "$kv"; done < /proc/$PID/environ
-export PYTHONPATH=/mnt/h/档案/backend
-cd /mnt/h/档案/backend
-/opt/tams/venv/bin/python scripts/remove_t56_demo_archives.py "$@"

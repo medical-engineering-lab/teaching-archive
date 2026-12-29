@@ -294,6 +294,25 @@ function unwrap<T>(payload: ApiEnvelope<T> | T): T {
 }
 
 // ----------------------------- 栏目 ---------------------------------- //
+/**
+ * 编辑栏目（Phase 291）：目前表格配置只用它做一件事 ——
+ * 给「文件上传」类条目挂上在线表格后，把填报类型改成 `FORM`（否则那张表不会被渲染）。
+ */
+/**
+ * 删除栏目（Phase 292）：软删；被档案 / 任务 / 子栏目引用的会被后端拒（409 + references）。
+ * 表格配置里用它清掉「不再需要的档案条目」（比如 T30、T51 这种）。
+ */
+export async function deleteCategory(categoryId: number): Promise<void> {
+  await http.delete<ApiEnvelope<null>>(`/archive-categories/${categoryId}`)
+}
+
+export async function updateCategory(
+  categoryId: number,
+  payload: { name?: string; entry_mode?: EntryMode } & Record<string, unknown>,
+): Promise<void> {
+  await http.put<ApiEnvelope<unknown>>(`/archive-categories/${categoryId}`, payload)
+}
+
 export async function fetchCategoryTree(): Promise<CategoryNode[]> {
   const response = await http.get<ApiEnvelope<CategoryNode[]>>('/archive-categories/tree')
   return unwrap(response.data)

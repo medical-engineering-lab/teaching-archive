@@ -42,14 +42,18 @@ class _Category:
 # --------------------------------------------------------------------------- #
 # 1) 清单本身
 # --------------------------------------------------------------------------- #
-def test_catalog_has_81_leaf_items() -> None:
-    """81 个叶栏目 = 81 个条目，一个不多一个不少。"""
-    assert len(CATEGORY_ENTRY_MODES) == 81
+def test_catalog_has_83_leaf_items() -> None:
+    """叶栏目条目数：81 个原有 + 2026-12-23 T02 拆成 T02-1/T02-2（净 +1）+ T47（补录）= 83。"""
+    assert len(CATEGORY_ENTRY_MODES) == 83
 
 
 def test_catalog_distribution() -> None:
-    """26 项文件上传 / 54 项表格 / 1 项自动计算，其中 17 项需佐证材料。"""
-    assert counts() == {"UPLOAD": 26, "FORM": 54, "AUTO": 1, "evidence": 17}
+    """28 项文件上传（T32 / T47 已改上传）/ 54 项表格 / 1 项自动计算，其中 17 项需佐证材料。
+
+    2026-12-23：T47「毕业生工作表现信息反馈表」改为文件上传（用户口径「表T08 …
+    改为文件上传类型」）→ 清单补录 T47（UPLOAD）→ 83 项。
+    """
+    assert counts() == {"UPLOAD": 28, "FORM": 54, "AUTO": 1, "evidence": 17}
 
 
 def test_catalog_codes_are_well_formed_and_unique() -> None:
@@ -60,11 +64,15 @@ def test_catalog_codes_are_well_formed_and_unique() -> None:
 def test_spot_check_known_items() -> None:
     """抽样核对用户清单，防止整表被误改。"""
     assert CATEGORY_ENTRY_MODES["T01"] == ("UPLOAD", False)  # 发展史
-    assert CATEGORY_ENTRY_MODES["T02"] == ("FORM", False)  # 学院、教研室历届负责人
+    # 2026-12-23：T02 拆成 T02-1 院系历届负责人 + T02-2 教研室历届负责人（前缀严格对应）
+    assert CATEGORY_ENTRY_MODES["T02-1"] == ("FORM", False)  # T02-1 院系历届负责人
+    assert CATEGORY_ENTRY_MODES["T02-2"] == ("FORM", False)  # T02-2 教研室历届负责人
     assert CATEGORY_ENTRY_MODES["T14-1"] == ("FORM", True)  # 教师在岗培训和进修情况 + 佐证
     assert CATEGORY_ENTRY_MODES["T19"] == ("AUTO", False)  # 教师授课情况汇总（自动计算）
     assert CATEGORY_ENTRY_MODES["T26"] == ("UPLOAD", False)  # 集体备课记录
     assert CATEGORY_ENTRY_MODES["T42"] == ("UPLOAD", True)  # 教学检查记录 + 佐证
+    # 2026-12-23：T47「毕业生工作表现信息反馈表」改为文件上传（用户口径「表T08 … 改为文件上传类型」）
+    assert CATEGORY_ENTRY_MODES["T47"] == ("UPLOAD", False)
     assert CATEGORY_ENTRY_MODES["T85-2"] == ("FORM", True)  # 教师处分记录 + 佐证
 
 

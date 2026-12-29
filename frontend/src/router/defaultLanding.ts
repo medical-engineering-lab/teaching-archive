@@ -16,10 +16,18 @@ export const SUPER_ADMIN_HOME = ADMIN_HOME
 /** 教师/空角色默认落地页。 */
 export const DEFAULT_HOME = '/dashboard'
 
+/** Phase 346：档案检查（只读 + 打分）的默认落地页 —— 它没有 `statistics:view`，不能落统计分析。 */
+export const INSPECTOR_HOME = '/archive-check'
+
 const ADMIN_ROLES = new Set(['DEPARTMENT_ADMIN', 'COLLEGE_ADMIN', 'SUPER_ADMIN'])
 
+/** 只有检查员角色时落「档案检查」；同时具备管理角色时仍按管理角色落统计分析。 */
+const INSPECTOR_ROLES = new Set(['ARCHIVE_INSPECTOR'])
+
 export function defaultLandingFor(roles: string[]): string {
-  return roles.some((role) => ADMIN_ROLES.has(role)) ? ADMIN_HOME : DEFAULT_HOME
+  if (roles.some((role) => ADMIN_ROLES.has(role))) return ADMIN_HOME
+  if (roles.some((role) => INSPECTOR_ROLES.has(role))) return INSPECTOR_HOME
+  return DEFAULT_HOME
 }
 
 /**

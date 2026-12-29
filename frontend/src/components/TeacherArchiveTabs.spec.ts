@@ -1,981 +1,311 @@
 /**
- * Phase 35：教师档案中心顶部的「手动上传」按钮必须通知父组件打开上传弹窗
- * （**不复制第二套上传逻辑**，弹窗本体在 ArchivesView 根级）。
+ * Phase 244（2026-12-01 用户裁决）：教师端档案中心**四页签合并成一个「我的档案」**。
  *
- * 纯组件测试：把维护链路 API 与 router 打桩，只验证按钮存在 + emit。
+ * 用户原话（附管理端「维护档案」面板截图：四张状态卡 + 学年下拉 + 一个列表）：
+ *
+ * > 按照这个模式重新设计教师-档案中心去掉多余的功能
+ *
+ * 确认过两条口径：**四个页签全合成一个列表** · **去掉「手动上传」按钮**。
+ *
+ * 本文件同时接管老 Phase 29/35/71/73/77/87/90/135/152/211 关于教师端的那批断言 ——
+ * 它们断言的四页签 / 表格列 / 手动上传都已被本轮裁决推翻，结论合并到这里。
  */
-import { readFileSync } from 'node:fs'
-import { nextTick } from 'vue'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 
 import { resetRealtimeQueries } from '@/utils/realtimeQueries'
-
-const push = vi.fn()
-vi.mock('vue-router', () => ({
-  useRouter: () => ({ push }),
-}))
+import TeacherArchiveTabs from '@/components/TeacherArchiveTabs.vue'
 
 const mocks = vi.hoisted(() => ({
-  listItems: vi.fn(
-    async (): Promise<{ items: Record<string, unknown>[]; total: number }> => ({
-      items: [],
-      total: 0,
-    }),
-  ),
-  // Phase 87 §2.5：孤儿项按需补建档案（默认返回已建好）
-  ensureArchive: vi.fn(
-    async (_itemId: number): Promise<Record<string, unknown>> => ({
-      archive_id: 151,
-      form_instance_id: 187,
-      created: true,
-    }),
-  ),
-  // Phase 141：进「我的档案」先清本人残留的手工草稿（默认清 0 条）
-  discardStale: vi.fn(
-    async (): Promise<{ discarded: number; skipped: number }> => ({ discarded: 0, skipped: 0 }),
-  ),
-  /** 调用顺序：`discard`=自动清理、`load`=拉列表 —— 清理必须在拉列表**之前**。 */
-  order: [] as string[],
+  searchArchives: vi.fn(),
+  listItems: vi.fn(),
+  ensureArchive: vi.fn(),
   notifyError: vi.fn(),
+}))
+
+vi.mock('@/api/archives', () => ({
+  searchArchives: mocks.searchArchives,
 }))
 
 vi.mock('@/api/maintenance', () => ({
   listMyMaintenanceItems: mocks.listItems,
   ensureArchiveForItem: mocks.ensureArchive,
-  markMemberReady: vi.fn(async () => ({})),
-  submitMaintenanceItem: vi.fn(async () => ({})),
-  // Phase 47：成员附件通道（本 spec 不触发，仅保证模块解析）
-  listProjectMembers: vi.fn(async () => []),
-  listProjectAttachments: vi.fn(async () => ({ items: [], total: 0 })),
-  uploadProjectAttachment: vi.fn(async () => ({})),
-  deleteProjectAttachment: vi.fn(async () => ({})),
 }))
 
-/** Phase 60：捕获订阅回调，验证「收到档案事件 → 重拉当前页签」。 */
-const rt = vi.hoisted(() => ({
-  topics: {} as Record<string, () => void>,
-  ready: [] as (() => void)[],
+vi.mock('@/utils/currentAcademicYear', () => ({
+  // Phase 259：首屏默认只看当前学年 —— 测试里固定成 2027（fixture 的学年），
+  // 否则 jsdom 下 API 取不到会按 9 月兜底成 2026，行全被筛掉。
+  resolveCurrentAcademicYear: async () => 2027,
+  fallbackAcademicYear: () => 2027,
+  pickCurrentStartYear: () => 2027,
 }))
 
-vi.mock('@/utils/realtime', () => ({
-  onRealtime: (topic: string, handler: () => void) => {
-    rt.topics[topic] = handler
-    return () => {
-      delete rt.topics[topic]
-    }
-  },
-  onRealtimeReady: (handler: () => void) => {
-    rt.ready.push(handler)
-    return () => {}
-  },
-  debouncedRefresh: (refresh: () => void) => Object.assign(refresh, { cancel: () => {} }),
-  startRealtime: vi.fn(),
-  stopRealtime: vi.fn(),
+vi.mock('@/utils/notify', () => ({
+  notifyError: mocks.notifyError,
 }))
 
-// Phase 47：组件用到登录态（判断是否项目负责人）→ 打桩，避免测试需要 pinia
 vi.mock('@/stores/auth', () => ({
-  useAuthStore: () => ({ profile: { id: 1 }, roles: ['TEACHER'] }),
+  useAuthStore: () => ({ profile: { id: 7, collegeId: 1, departmentId: 1 }, roles: ['TEACHER'] }),
 }))
 
-vi.mock('@/api/forms', () => ({
-  getFormInstance: vi.fn(async () => ({ id: 1 })),
-}))
-
-// Phase 141：`loadMyReviewers` 会真发 HTTP（失败时 axios 拦截器会弹「请求失败」），
-// 与本 spec 无关且会污染「清理失败静默」的断言 —— 打桩掉，顺带去掉测试里的网络抖动。
-vi.mock('@/api/business', () => ({
-  fetchMyReviewers: vi.fn(async () => ({ has_reviewer: true })),
-}))
-
-vi.mock('@/api/archives', () => ({
-  createArchivePreviewTicket: vi.fn(async () => ({ pending: false, content_url: 'x' })),
-  downloadArchive: vi.fn(async () => new Blob(['x'])),
-  listArchiveAttachments: vi.fn(async () => []),
-  // Phase 141：进「我的档案」即清本人残留手工草稿
-  discardStaleDrafts: mocks.discardStale,
-}))
-
-// Phase 141：清理**失败静默**（不弹错）—— 用桩替换真 ElMessage
-vi.mock('@/utils/notify', () => ({ notifyError: mocks.notifyError }))
-
-import TeacherArchiveTabs from '@/components/TeacherArchiveTabs.vue'
-
-/**
- * 只把「带作用域插槽、脱离 el-table 会拿不到 row」的元素替换成空壳，
- * 其余（含 el-button，用来找「手动上传」按钮）保留真实实现。
- */
-// 只把「脱离 el-table 会拿不到 row 的作用域插槽」替换成空壳，
-// 其余（el-button 等）装真 ElementPlus，按钮才渲染成可点触发的 <button>。
-const STUBS = {
-  // 渲染 label，便于断言列（默认插槽不渲染，行内按钮由导出函数单测）
-  'el-table-column': { props: ['label'], template: '<div class="col-stub">{{ label }}</div>' },
+function archive(partial: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: 1,
+    name: 'T01 发展史',
+    archive_no: 'A-001',
+    category_id: 1,
+    category_name: '发展史',
+    college_id: 1,
+    college_name: null,
+    department_id: 1,
+    department_name: '计算机应用教研室',
+    year: 2027,
+    responsible_user_id: 7,
+    responsible_name: '么建欣',
+    uploader_id: null,
+    uploader_name: null,
+    task_item_id: null,
+    task_kind: null,
+    status: 'draft',
+    assign_status: 'assigned',
+    archive_type: 'PROJECT',
+    current_version_id: null,
+    created_at: '2026-09-01T00:00:00Z',
+    can_revoke_archive: false,
+    can_download: false,
+    ...partial,
+  }
 }
 
-function factory() {
-  return mount(TeacherArchiveTabs, {
-    attachTo: document.body,
-    global: { plugins: [ElementPlus], stubs: STUBS },
-  })
+function item(partial: Record<string, unknown>): Record<string, unknown> {
+  return {
+    id: 100,
+    assignment_id: 10,
+    form_id: 1,
+    form_version_id: 1,
+    entry_id: null,
+    user_id: 7,
+    year: 2027,
+    term: 0,
+    status: 'draft',
+    deadline: '2027-06-30',
+    submitted_at: null,
+    reviewed_at: null,
+    reject_reason: null,
+    archive_id: 1,
+    archive_type: 'PROJECT',
+    archive_status: 'draft',
+    form_instance_id: null,
+    due_soon: false,
+    overdue: false,
+    form_no: 'T01',
+    form_name: '发展史',
+    entry_code: null,
+    ...partial,
+  }
+}
+
+function mountPanel() {
+  return mount(TeacherArchiveTabs, { global: { plugins: [ElementPlus] } })
 }
 
 beforeEach(() => {
-  mocks.listItems.mockClear()
-  mocks.ensureArchive.mockClear()
-  mocks.discardStale.mockClear()
-  mocks.notifyError.mockClear()
-  mocks.order.length = 0
-  // Phase 141：两处调用各自记一笔，用来钉「先清理、后拉列表」的顺序
-  mocks.discardStale.mockImplementation(async () => {
-    mocks.order.push('discard')
-    return { discarded: 0, skipped: 0 }
-  })
-  mocks.listItems.mockImplementation(async () => {
-    mocks.order.push('load')
-    return { items: [], total: 0 }
-  })
-  rt.topics = {}
-  rt.ready = []
-  // Phase 161：订阅改由 `utils/realtimeQueries` 统一做（模块单例，一个主题全局一条）。
-  // 不清空的话第二件用例挂载时「已经有了」→ 不再调 `onRealtime` → `rt.topics` 里没有记录。
   resetRealtimeQueries()
+  mocks.searchArchives.mockReset()
+  mocks.listItems.mockReset()
+  mocks.ensureArchive.mockReset()
+  mocks.notifyError.mockReset()
+  mocks.searchArchives.mockResolvedValue({ items: [], total: 0 })
+  mocks.listItems.mockResolvedValue({ items: [], total: 0 })
 })
 
-describe('TeacherArchiveTabs 手动上传入口', () => {
-  it('顶部有「手动上传」按钮，点击 emit open-upload', async () => {
-    const wrapper = factory()
-    const buttons = wrapper.findAll('button').filter((b) => b.text().includes('手动上传'))
-    expect(buttons.length).toBe(1)
+describe('Phase 244 §1 页签收成一个：只剩「我的档案」', () => {
+  it('没有四个页签容器，也没有「手动上传」按钮', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.find('.el-tabs').exists()).toBe(false)
+    expect(wrapper.text()).not.toContain('手动上传')
+    expect(wrapper.text()).not.toContain('档案填报')
+    expect(wrapper.text()).not.toContain('已提交')
+  })
+
+  it('顶部是「我的档案」+ 学年下拉 + 刷新', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
     expect(wrapper.text()).toContain('我的档案')
-
-    await buttons[0].trigger('click')
-    expect(wrapper.emitted('open-upload')).toBeTruthy()
-    expect(wrapper.emitted('open-upload')).toHaveLength(1)
-  })
-
-  it('emit 不带额外参数（由父组件决定是否预填组织与负责人）', async () => {
-    const wrapper = factory()
-    const buttons = wrapper.findAll('button').filter((b) => b.text().includes('手动上传'))
-    await buttons[0].trigger('click')
-    const payload = wrapper.emitted('open-upload')?.[0]
-    expect(payload).toEqual([])
+    expect(wrapper.find('.filter-select').exists()).toBe(true)
+    const buttons = wrapper.findAll('.list-tools button').map((btn) => btn.text())
+    expect(buttons).toEqual(['刷新'])
   })
 })
 
-describe('TeacherArchiveTabs 卡片内容（2026-10-05 需求 / Phase 152 卡片化）', () => {
-  /** 一条维护档案材料行（卡片化后用于验证标题 / 第二行 meta）。 */
-  function pendingItem(over: Record<string, unknown> = {}) {
-    return {
-      id: 701,
-      year: 2026,
-      term: 0,
-      status: 'draft',
-      assignment_id: null,
-      form_id: 7,
-      form_version_id: 33,
-      entry_id: null,
-      user_id: 9,
-      deadline: null,
-      submitted_at: null,
-      reviewed_at: null,
-      reject_reason: null,
-      archive_id: 151,
-      archive_type: 'MAINTENANCE',
-      member_id: null,
-      form_instance_id: 187,
-      remark: null,
-      due_soon: false,
-      overdue: false,
-      form_no: 'F1',
-      form_name: '教学活动',
-      entry_code: 'S1-1',
-      entries: [],
-      current_entry_id: 701,
-      project_name: '课程建设项目',
-      owner_name: '王小明',
-      initiator_name: '张立项',
-      initiator_role: 'COLLEGE_ADMIN',
-      ...over,
-    }
-  }
-
-  it('三个页签都以卡片展示档案名，恒为空的「表号」不再出现', async () => {
-    mocks.listItems.mockResolvedValue({ items: [pendingItem()], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('S1-1 教学活动'))
-    expect(wrapper.text()).not.toContain('表号')
-    expect(wrapper.findAll('.archive-row').length).toBe(1)
-  })
-
-  it('Phase 87 §2.1：卡片第二行有「立项人」，且没有「要求」/「选填」', async () => {
-    mocks.listItems.mockResolvedValue({ items: [pendingItem()], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('立项人：张立项'))
-    expect(wrapper.text()).not.toContain('要求')
-    expect(wrapper.text()).not.toContain('选填')
-  })
-
-  // 2026-10-13 用户裁决：原「有在线表格的行不再重复给「提交」；仅附件行保留」
-  // 用的分发改由「档案详情抽屉主操作」承担，列表侧的三个绑定已整体删除。
-  it('⚠️ 2026-10-13 用户裁决：列表行内不再有「提交 / 标记完成」入口', () => {
-    const wrapper = factory()
-    // 防复活：行内按钮若回流，这里立刻变红
-    const labels = wrapper.findAll('button').map((b) => b.text().trim())
-    expect(labels).not.toContain('提交')
-    expect(labels).not.toContain('标记完成')
-  })
-})
-
-describe('TeacherArchiveTabs 保留教师档案中心三页签', () => {
-  it('入口区与 tabs 容器都在（我维护中的档案 / 已提交 / 已归档三页签不回流成全量档案中心）', () => {
-    const wrapper = factory()
-    expect(wrapper.find('.teacher-archive-head').exists()).toBe(true)
-    expect(wrapper.find('.teacher-archive').exists()).toBe(true)
-  })
-})
-
-describe('TeacherArchiveTabs 逻辑档案一行聚合（Phase 64）', () => {
-  it('同一 archive_id 的 2026 / 2027 年度记录合并成一行，年度可切换', async () => {
-    const entries = [
-      { id: 701, year: 2026, term: 0, status: 'draft', revision_count: 2, current_revision_no: 2 },
-      { id: 702, year: 2027, term: 0, status: 'finalized', revision_count: 1, current_revision_no: 1 },
-    ]
-    const base = {
-      assignment_id: null,
-      form_id: 7,
-      form_version_id: 33,
-      entry_id: null,
-      user_id: 9,
-      term: 0,
-      deadline: null,
-      submitted_at: null,
-      reviewed_at: null,
-      reject_reason: null,
-      archive_id: 151,
-      archive_type: 'MAINTENANCE',
-      member_id: null,
-      form_instance_id: null,
-      remark: null,
-      due_soon: false,
-      overdue: false,
-      form_no: 'F1',
-      form_name: '教学活动',
-      entry_code: 'S1-1',
-      entries,
-      current_entry_id: 701,
-    }
-    mocks.listItems.mockResolvedValueOnce({
+describe('Phase 244 §2 四张状态卡', () => {
+  beforeEach(() => {
+    mocks.searchArchives.mockResolvedValue({
       items: [
-        { ...base, id: 701, year: 2026, status: 'draft' },
-        { ...base, id: 702, year: 2027, status: 'finalized' },
+        archive({ id: 1, status: 'draft' }),
+        archive({ id: 2, status: 'submitted' }),
+        archive({ id: 3, status: 'archived' }),
+        archive({ id: 4, status: 'void' }),
       ],
+      total: 4,
+    })
+    mocks.listItems.mockResolvedValue({
+      items: [
+        item({ id: 101, archive_id: 1, status: 'draft', archive_status: 'draft' }),
+        item({ id: 102, archive_id: 2, status: 'finalized', archive_status: 'submitted' }),
+        item({ id: 103, archive_id: 3, status: 'archived', archive_status: 'archived' }),
+        item({ id: 104, archive_id: 4, status: 'cancelled', archive_status: 'void' }),
+      ],
+      total: 4,
+    })
+  })
+
+  it('应报 / 待填报 / 审核中 / 已归档 四张卡都在，且应报不含作废', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    const cards = wrapper.findAll('.stat-cell')
+    expect(cards).toHaveLength(4)
+    const labels = cards.map((card) => card.find('.stat-label').text())
+    expect(labels).toEqual(['应报', '待填报', '审核中', '已归档'])
+    const counts = cards.map((card) => card.find('.stat-value').text())
+    // 应报 = 待填报 1 + 审核中 1 + 已归档 1（作废那条不计入）
+    expect(counts).toEqual(['3', '1', '1', '1'])
+  })
+
+  it('点卡片只留那一类（点「待填报」后列表只剩 1 行）', async () => {
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.findAll('.archive-row')).toHaveLength(4)
+    await wrapper.findAll('.stat-cell')[1].trigger('click')
+    await flushPromises()
+    expect(wrapper.findAll('.archive-row')).toHaveLength(1)
+  })
+})
+
+describe('Phase 244 §3 合并：档案为骨架、材料按 archive_id 挂上', () => {
+  it('同一档案不会重复出现（档案行 + 材料行只留一条）', async () => {
+    mocks.searchArchives.mockResolvedValue({ items: [archive({ id: 1 })], total: 1 })
+    mocks.listItems.mockResolvedValue({ items: [item({ id: 101, archive_id: 1 })], total: 1 })
+    const wrapper = mountPanel()
+    await flushPromises()
+    expect(wrapper.findAll('.archive-row')).toHaveLength(1)
+    // 名字取档案名（教师认的是「T01 发展史」，不是表名）
+    expect(wrapper.text()).toContain('T01 发展史')
+  })
+
+  it('材料有、档案没有（维护档案）单独成一行', async () => {
+    mocks.searchArchives.mockResolvedValue({ items: [], total: 0 })
+    mocks.listItems.mockResolvedValue({
+      items: [
+        item({
+          id: 200,
+          archive_id: 99,
+          archive_type: 'MAINTENANCE',
+          project_name: '信息-基础工作量统计表',
+        }),
+      ],
+      total: 1,
+    })
+    const wrapper = mountPanel()
+    await flushPromises()
+    const rows = wrapper.findAll('.archive-row')
+    expect(rows).toHaveLength(1)
+    expect(wrapper.text()).toContain('信息-基础工作量统计表')
+  })
+
+  it('默认只看当前学年；清空筛选才看全部，切到往年只看那一年（Phase 259）', async () => {
+    mocks.searchArchives.mockResolvedValue({
+      items: [archive({ id: 1, year: 2027 }), archive({ id: 2, year: 2026 })],
       total: 2,
     })
+    mocks.listItems.mockResolvedValue({ items: [], total: 0 })
+    const wrapper = mountPanel()
+    await flushPromises()
+    const vm = wrapper.vm as unknown as { yearFilter: number | null }
 
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (
-        wrapper.vm as unknown as { pendingRows: Array<{ entries: unknown[] }> }
-      ).pendingRows
-      expect(rows.length).toBe(1)
-    })
+    // 首屏：学年默认 = 当前学年（mock 的 resolveCurrentAcademicYear → 2027），只剩 1 组
+    expect(vm.yearFilter).toBe(2027)
+    expect(wrapper.findAll('.year-group__title')).toHaveLength(1)
+    expect(wrapper.findAll('.stat-cell')[0].find('.stat-value').text()).toBe('1')
 
-    // 一行 = 一个逻辑档案：2026 / 2027 不再各占一行
-    const vm = wrapper.vm as unknown as {
-      pendingRows: Array<{ key: string; item: { form_name: string | null } }>
-      entryYearsText: (view: unknown) => string
-      rowStatus: (view: unknown) => string
-    }
-    expect(vm.pendingRows[0].key).toBe('a151')
-    // Phase 72：材料列文案 —— 材料份数（不再按年展示）
-    expect(vm.entryYearsText(vm.pendingRows[0])).toBe('材料 2 份')
-    // 代表行取「填报中」的那条（2026）
-    expect(vm.rowStatus(vm.pendingRows[0])).toBe('draft')
+    // 右上角清空 = 全部学年 → 两组都在
+    vm.yearFilter = null
+    await flushPromises()
+    expect(wrapper.findAll('.year-group__title')).toHaveLength(2)
+    expect(wrapper.findAll('.stat-cell')[0].find('.stat-value').text()).toBe('2')
+
+    // 选往年 → 只看那一年
+    vm.yearFilter = 2026
+    await flushPromises()
+    expect(wrapper.findAll('.year-group__title')).toHaveLength(1)
+    expect(wrapper.findAll('.stat-cell')[0].find('.stat-value').text()).toBe('1')
   })
 })
 
-describe('TeacherArchiveTabs 已作废材料不显示（2026-10-06 修复）', () => {
-  it('cancelled 的维护材料不进「我维护中的档案」，draft 的仍在', async () => {
-    const base = {
-      assignment_id: null,
-      form_id: 7,
-      form_version_id: 33,
-      entry_id: null,
-      user_id: 9,
-      term: 0,
-      deadline: null,
-      submitted_at: null,
-      reviewed_at: null,
-      reject_reason: null,
-      archive_id: 300,
-      archive_type: 'MAINTENANCE',
-      member_id: null,
-      form_instance_id: null,
-      remark: null,
-      due_soon: false,
-      overdue: false,
-      form_no: 'F1',
-      form_name: '教学活动',
-      entry_code: 'S1-1',
-      entries: [],
-      current_entry_id: null,
-    }
-    mocks.listItems.mockResolvedValueOnce({
-      items: [
-        { ...base, id: 801, year: 2026, status: 'draft' },
-        // 已作废：不能出现在「我维护中的档案」（作废 ≠ 待办）
-        { ...base, id: 802, year: 2026, status: 'cancelled' },
-      ],
-      total: 2,
-    })
-
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (
-        wrapper.vm as unknown as { pendingRows: Array<{ years: unknown[] }> }
-      ).pendingRows
-      expect(rows.length).toBe(1)
-    })
-
-    const vm = wrapper.vm as unknown as {
-      pendingRows: Array<{ years: Array<{ id: number; status: string }> }>
-    }
-    expect(vm.pendingRows[0].years.map((y) => y.id)).toEqual([801])
-    expect(vm.pendingRows[0].years.every((y) => y.status !== 'cancelled')).toBe(true)
-  })
-})
-
-describe('TeacherArchiveTabs 实时刷新（Phase 60 / P1-1）', () => {
-  it('订阅 archives 主题，收到事件后重拉当前页签；重连时补拉', async () => {
-    factory()
-    await vi.waitFor(() => expect(mocks.listItems).toHaveBeenCalled())
-    await vi.waitFor(() => expect(rt.topics.archives).toBeTruthy())
-
-    mocks.listItems.mockClear()
-    rt.topics.archives()
-    await vi.waitFor(() => expect(mocks.listItems).toHaveBeenCalled())
-
-    mocks.listItems.mockClear()
-    // 首次 ready = 刚连上：不补拉；第二次 = 重连才补拉
-    rt.ready.forEach((handler) => handler())
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    expect(mocks.listItems).not.toHaveBeenCalled()
-
-    rt.ready.forEach((handler) => handler())
-    await vi.waitFor(() => expect(mocks.listItems).toHaveBeenCalled())
-  })
-})
-
-describe('TeacherArchiveTabs 已归档行：删预览、详情升级为档案抽屉（Phase 71 §4.1）', () => {
-  /** 造一条已归档行（archive_id 可控）。 */
-  function archivedItem(archiveId: number | null) {
-    return {
-      id: 901, year: 2026, term: 0, status: 'archived', revision_count: 1,
-      current_revision_no: 1, assignment_id: null, form_id: 7, form_version_id: 33,
-      entry_id: null, user_id: 9, deadline: null, submitted_at: '2026-10-01',
-      reviewed_at: '2026-10-02', reject_reason: null, archive_id: archiveId,
-      // Phase 109：分桶改按**档案状态**判 → 项目档案夹具必须给 archive_status
-      // （否则「已归档」页签收不到它）。行为有意变更 → 显式补字段，不改断言方向。
-      archive_type: 'PROJECT', archive_status: 'archived', member_id: null, form_instance_id: null,
-      remark: null, due_soon: false, overdue: false, form_no: 'F1',
-      form_name: '教学活动', entry_code: 'S1-1', entries: [], current_entry_id: null,
-    }
-  }
-
-  it('① 已归档行不再有「预览」入口（onPreview 已删，票据 API 依赖一并摘除）', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [archivedItem(151)], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { archivedRows: unknown[] }).archivedRows
-      expect(rows.length).toBe(1)
-    })
-    const vm = wrapper.vm as unknown as { onPreview?: unknown }
-    // Phase 71 §4.1：预览入口整体删除（归档内容统一走档案详情抽屉的 PDF 查看器）
-    expect(vm.onPreview).toBeUndefined()
-    expect(wrapper.text()).not.toContain('预览')
-  })
-
-  it('② 点「详情」emit (open-archive-tab, archive_id, overview)；档案未生成只提示不 emit', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [archivedItem(151)], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { archivedRows: unknown[] }).archivedRows
-      expect(rows.length).toBe(1)
-    })
-    const vm = wrapper.vm as unknown as {
-      openArchivedDetail: (row: { archive_id: number | null }) => void
-    }
-
-    vm.openArchivedDetail({ archive_id: 151 })
-    const emitted = wrapper.emitted('open-archive-tab')
-    expect(emitted).toBeTruthy()
-    expect(emitted?.[0]).toEqual([151, 'overview'])
-
-    // 档案尚未生成 → 只警告，不上抛
-    vm.openArchivedDetail({ archive_id: null })
-    expect(wrapper.emitted('open-archive-tab')).toHaveLength(1)
-  })
-
-  it('③ ⚠️ 2026-10-13 推翻：维护项详情弹窗已整块退役 —— 「查看」并入行点击上抛档案抽屉', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [archivedItem(151)], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { archivedRows: unknown[] }).archivedRows
-      expect(rows.length).toBe(1)
-    })
-    const vm = wrapper.vm as unknown as Record<string, unknown>
-    // 旧入口（维护项详情弹窗）已不存在
-    expect(vm.openDetail).toBeUndefined()
-    expect(vm.detailVisible).toBeUndefined()
-    // 取而代之：行点击 → 同一份档案详情抽屉
-    expect(typeof vm.openArchivedDetail).toBe('function')
-    const openArchivedDetail = vm.openArchivedDetail as (row: { archive_id: number }) => void
-    openArchivedDetail({ archive_id: 151 })
-    expect(wrapper.emitted('open-archive-tab')?.[0]).toEqual([151, 'overview'])
-  })
-})
-
-describe('TeacherArchiveTabs 材料列直开详情抽屉（Phase 73 补丁 2）', () => {
-  /** 造一条维护档案行（`archive_id` 可控）。 */
-  function maintenanceItem(archiveId: number | null) {
-    return {
-      id: 951, year: 2026, term: 0, status: 'draft', revision_count: 2,
-      current_revision_no: 2, assignment_id: null, form_id: 7, form_version_id: 33,
-      entry_id: null, user_id: 9, deadline: null, submitted_at: null,
-      reviewed_at: null, reject_reason: null, archive_id: archiveId,
-      archive_type: 'MAINTENANCE', member_id: null, form_instance_id: 187,
-      remark: null, due_soon: false, overdue: false, form_no: 'F1',
-      form_name: '教学活动', entry_code: 'S1-1',
-      entries: [{ id: 951, year: 2026, term: 0, status: 'draft', revision_count: 2, current_revision_no: 2 }],
-      current_entry_id: 951,
-    }
-  }
-
-  it('① 「材料 / 提交记录」→ emit (open-archive-tab, archive_id, content)，不再弹「年度记录」对话框', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [maintenanceItem(151)], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { pendingRows: unknown[] }).pendingRows
-      expect(rows.length).toBe(1)
-    })
-    const vm = wrapper.vm as unknown as {
-      openMaterialTab: (view: unknown) => Promise<void>
-    }
-
-    // 直接落到详情抽屉的「材料清单」页签（材料列表只有详情抽屉那一份）
-    await vm.openMaterialTab({ archive_id: 151 })
-    const emitted = wrapper.emitted('open-archive-tab')
-    expect(emitted).toBeTruthy()
-    expect(emitted?.[0]).toEqual([151, 'content'])
-    // 已有 archive_id → 不触发补建
+describe('Phase 244 §4 点行 → 档案详情「材料清单」', () => {
+  it('有档案 id 直接上抛，不调补建接口', async () => {
+    mocks.searchArchives.mockResolvedValue({ items: [archive({ id: 33 })], total: 1 })
+    mocks.listItems.mockResolvedValue({ items: [item({ id: 301, archive_id: 33 })], total: 1 })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('.archive-row').trigger('click')
+    await flushPromises()
+    expect(wrapper.emitted('open-archive-tab')?.[0]).toEqual([33, 'content'])
     expect(mocks.ensureArchive).not.toHaveBeenCalled()
-
-    // Phase 87 §2.5：孤儿行（archive_id=null）→ **先补建再进详情**（不再只提示、不再置灰）
-    mocks.ensureArchive.mockResolvedValueOnce({
-      archive_id: 152,
-      form_instance_id: 288,
-      created: true,
-    })
-    await vm.openMaterialTab({ archive_id: null, item: { id: 951 } })
-    expect(mocks.ensureArchive).toHaveBeenCalledWith(951)
-    const all = wrapper.emitted('open-archive-tab')
-    expect(all).toHaveLength(2)
-    expect(all?.[1]).toEqual([152, 'content'])
   })
 
-  it('①-b 补建后 archive_id 仍为空 → 只警告，不上抛（不静默当成功）', async () => {
-    mocks.listItems.mockResolvedValue({ items: [maintenanceItem(null)], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { pendingRows: unknown[] }).pendingRows
-      expect(rows.length).toBe(1)
+  it('孤儿材料先补建档案，再上抛（不静默当成功）', async () => {
+    mocks.searchArchives.mockResolvedValue({ items: [], total: 0 })
+    mocks.listItems.mockResolvedValue({
+      items: [item({ id: 400, archive_id: null, archive_type: 'MAINTENANCE' })],
+      total: 1,
     })
-    mocks.ensureArchive.mockResolvedValueOnce({
-      archive_id: null,
-      form_instance_id: null,
-      created: false,
-    })
-    const vm = wrapper.vm as unknown as {
-      openMaterialTab: (view: unknown) => Promise<void>
-    }
-    await vm.openMaterialTab({ archive_id: null, item: { id: 951 } })
-    expect(wrapper.emitted('open-archive-tab')).toBeFalsy()
-  })
-
-  it('② 弹窗外壳已下线：openEntries / entryPanelVisible / openEntryTab 全部移除', () => {
-    const wrapper = factory()
-    const vm = wrapper.vm as unknown as Record<string, unknown>
-    expect(vm.openEntries).toBeUndefined()
-    expect(vm.openEntryTab).toBeUndefined()
-    expect(vm.entryPanelVisible).toBeUndefined()
-    expect(vm.entryPanelArchiveId).toBeUndefined()
-    // 取而代之的是直开抽屉的入口
-    expect(typeof vm.openMaterialTab).toBe('function')
-    // 「年度记录」对话框文案不再出现在列表页
-    expect(wrapper.text()).not.toContain('年度记录')
-  })
-
-  it('③ ⚠️ 2026-10-13 推翻：维护项详情弹窗已退役 —— 「我维护中的档案」行直开档案抽屉（content）', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [maintenanceItem(151)], total: 1 })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { pendingRows: unknown[] }).pendingRows
-      expect(rows.length).toBe(1)
-    })
-    const vm = wrapper.vm as unknown as Record<string, unknown>
-    expect(vm.openDetail).toBeUndefined()
-    expect(vm.detailVisible).toBeUndefined()
-    const onPendingRowClick = vm.onPendingRowClick as (row: unknown) => void
-    onPendingRowClick({ archive_id: 151, item: { id: 951 } })
+    mocks.ensureArchive.mockResolvedValue({ archive_id: 151, form_instance_id: 1, created: true })
+    const wrapper = mountPanel()
+    await flushPromises()
+    await wrapper.find('.archive-row').trigger('click')
+    await flushPromises()
+    expect(mocks.ensureArchive).toHaveBeenCalledWith(400)
     expect(wrapper.emitted('open-archive-tab')?.[0]).toEqual([151, 'content'])
   })
 })
 
-describe('TeacherArchiveTabs Phase 77（删「在线填报」入口 + 截止列文案）', () => {
-  /** 造一条维护档案行（`archive_id` / `deadline` 可控）。 */
-  function rowItem(archiveId: number, deadline: string | null) {
-    return {
-      id: 951, year: 2026, term: 0, status: 'draft', revision_count: 2,
-      current_revision_no: 2, assignment_id: null, form_id: 7, form_version_id: 33,
-      entry_id: null, user_id: 9, deadline, submitted_at: null,
-      reviewed_at: null, reject_reason: null, archive_id: archiveId,
-      archive_type: 'MAINTENANCE', member_id: null, form_instance_id: 187,
-      remark: null, due_soon: false, overdue: false, form_no: 'F1',
-      form_name: '教学活动', entry_code: 'S1-1',
-      entries: [{ id: 951, year: 2026, term: 0, status: 'draft', revision_count: 2, current_revision_no: 2 }],
-      current_entry_id: 951,
-    }
-  }
-
-  /** 不套 stubs：真实 el-table 才会把作用域插槽的 `row` 交给行内按钮。 */
-  function factoryReal() {
-    return mount(TeacherArchiveTabs, {
-      attachTo: document.body,
-      global: { plugins: [ElementPlus] },
+describe('Phase 244 §5 深链 tab 兼容（旧书签不能点了没反应）', () => {
+  it('assigned/pending/submitted/archived 都映射到对应状态卡', async () => {
+    mocks.searchArchives.mockResolvedValue({
+      items: [
+        archive({ id: 1, status: 'draft' }),
+        archive({ id: 2, status: 'submitted' }),
+        archive({ id: 3, status: 'archived' }),
+      ],
+      total: 3,
     })
-  }
-
-  it('① ⚠️ 2026-10-13 推翻：「材料 / 提交记录 · 查看」按钮已随操作列下线（改为列 + 行点击）', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [rowItem(151, null)], total: 1 })
-    const wrapper = factoryReal()
-    await vi.waitFor(() => {
-      const rows = (wrapper.vm as unknown as { pendingRows: unknown[] }).pendingRows
-      expect(rows.length).toBe(1)
-    })
-
-    const texts = wrapper.findAll('button').map((b) => b.text())
-    expect(texts.some((t) => t.includes('在线填报'))).toBe(false)
-    // 入口已不再是按钮：材料 / 提交记录 降级为**列名**，「查看」按钮不存在
-    // （原为 texts 里必须找得到「材料 / 提交记录」与「查看」）
-    expect(texts.some((t) => t.includes('材料 / 提交记录'))).toBe(false)
-    expect(texts.some((t) => t === '查看')).toBe(false)
-    // 取而代之：行点击直开「材料清单」页签（同一份档案详情抽屉）
-    const vm = wrapper.vm as unknown as { onPendingRowClick: (row: unknown) => void }
-    vm.onPendingRowClick({ archive_id: 151, item: { id: 951 } })
-    expect(wrapper.emitted('open-archive-tab')?.[0]).toEqual([151, 'content'])
-    // 「选择预设表格」弹窗随之下线
-    expect(wrapper.text()).not.toContain('选择预设表格')
-  })
-
-  it('② 死代码清理：formPicker 状态与四个 handler 全部不在 vm 上', () => {
-    const wrapper = factory()
-    const vm = wrapper.vm as unknown as Record<string, unknown>
-    for (const key of [
-      'formPickerVisible',
-      'formPickerLoading',
-      'formPickerTarget',
-      'formPickerId',
-      'presetForms',
-      'goFill',
-      'openFormPicker',
-      'chooseFillForm',
-      'submitFormPicker',
-    ]) {
-      expect(vm[key], key).toBeUndefined()
-    }
-    // ⚠️ 2026-10-13 推翻：维护项详情弹窗已退役（`openDetail` 不存在）；直开材料清单保留
-    expect(vm.openDetail).toBeUndefined()
-    expect(typeof vm.openMaterialTab).toBe('function')
-  })
-
-  it('③ 截止时间为空 → 显示「未设截止」；有值 → 显示日期（不再是 —）', async () => {
-    mocks.listItems.mockResolvedValueOnce({ items: [rowItem(151, null)], total: 1 })
-    const empty = factoryReal()
-    await vi.waitFor(() => {
-      const rows = (empty.vm as unknown as { pendingRows: unknown[] }).pendingRows
-      expect(rows.length).toBe(1)
-    })
-    await vi.waitFor(() => expect(empty.text()).toContain('未设截止'))
-
-    mocks.listItems.mockResolvedValueOnce({ items: [rowItem(151, '2027-08-31')], total: 1 })
-    const filled = factoryReal()
-    await vi.waitFor(() => {
-      const rows = (filled.vm as unknown as { pendingRows: unknown[] }).pendingRows
-      expect(rows.length).toBe(1)
-    })
-    await vi.waitFor(() => expect(filled.text()).toContain('2027-08-31'))
-  })
-})
-/**
- * Phase 135 批 3（F3 两态并呈 + F5 在审并入「已提交」，裁决 A）。
- *
- * ⚠️ 本组与 `phase109ProjectArchiveBucket.spec.ts`（**项目档**分桶）**成对**存在：任一边被
- * 「顺手统一」（把维护档判据换成材料状态镜像、或让两桶重叠）都会有一处变红。
- *
- * ⚠️ 有意口径：教师端「修改中」**没有任何可执行动作**（`can_submit_amend` /
- * `can_discard_amend` 只认申请人本人，而维护档的「修改中」恒由管理侧触发）
- * ⇒ 教师端列表**有意**只显示「档案 · 已归档」、**不加**「· 修改中」后缀
- * （不是藏行为：详情抽屉仍显示「已归档 · 修改中」，见 `ArchiveDetailDrawer`）。
- */
-describe('TeacherArchiveTabs Phase 135 批 3（F3 两态并呈 / F5 在审并入「已提交」）', () => {
-  /** 一条维护档案材料行：`archive_status`（档案级）与 `status`（材料级）**分别可控**。 */
-  function maintItem(over: Record<string, unknown> = {}) {
-    return {
-      id: 631,
-      year: 2026,
-      term: 0,
-      status: 'draft',
-      assignment_id: null,
-      form_id: 7,
-      form_version_id: 33,
-      entry_id: null,
-      user_id: 9,
-      deadline: null,
-      submitted_at: null,
-      reviewed_at: null,
-      reject_reason: null,
-      archive_id: 602,
-      archive_type: 'MAINTENANCE',
-      archive_status: 'draft',
-      member_id: null,
-      form_instance_id: 187,
-      remark: null,
-      due_soon: false,
-      overdue: false,
-      form_no: 'F1',
-      form_name: '教学活动',
-      entry_code: 'S1-1',
-      entries: [],
-      current_entry_id: 631,
-      ...over,
-    }
-  }
-
-  interface Buckets {
-    pendingRows: Array<{ item: { id: number } }>
-    submittedRows: Array<{ id: number }>
-    archivedRows: Array<{ id: number }>
-  }
-
-  function bucketsOf(wrapper: ReturnType<typeof mount>) {
-    const vm = wrapper.vm as unknown as Buckets
-    return {
-      pending: vm.pendingRows.map((row) => row.item.id),
-      submitted: vm.submittedRows.map((row) => row.id),
-      archived: vm.archivedRows.map((row) => row.id),
-    }
-  }
-
-  /**
-   * 常驻（非 `Once`）地喂数据 —— 桶断言型用例只读 computed，不重新 load；
-   * 但真实 el-table 型用例可能要切页签（会触发 `@tab-change="load"`），
-   * 常驻实现保证多拉一次也拿到同一批行。
-   */
-  async function mountWith(
-    items: Record<string, unknown>[],
-    real = false,
-  ): Promise<ReturnType<typeof mount>> {
-    mocks.listItems.mockResolvedValue({ items, total: items.length })
-    const wrapper = real
-      ? mount(TeacherArchiveTabs, { attachTo: document.body, global: { plugins: [ElementPlus] } })
-      : factory()
-    await vi.waitFor(() => {
-      const vm = wrapper.vm as unknown as { items: unknown[] }
-      expect(vm.items.length).toBe(items.length)
-    })
-    return wrapper
-  }
-
-  function source(rel: string): string {
-    const fileUrl = new URL(rel, import.meta.url)
-    const filePath = decodeURIComponent(fileUrl.pathname).replace(/^\/+/, '')
-    return readFileSync(filePath, 'utf-8')
-  }
-
-  it('① 在审维护档（档案 submitted）→ 进「已提交」，且**不在**「我维护中」', async () => {
-    const wrapper = await mountWith([maintItem({ archive_status: 'submitted' })])
-    expect(bucketsOf(wrapper)).toEqual({ pending: [], submitted: [631], archived: [] })
-  })
-
-  it('② 回归（与 phase109 成对）：在审**项目**档案仍只进「已提交」', async () => {
-    const wrapper = await mountWith([
-      maintItem({
-        id: 755,
-        status: 'submitted',
-        archive_type: 'PROJECT',
-        archive_status: 'submitted',
-      }),
-    ])
-    expect(bucketsOf(wrapper)).toEqual({ pending: [], submitted: [755], archived: [] })
-  })
-
-  it('②′ 归档后修改在审：项目档 status=draft + archive_status=submitted → 只进「已提交」', async () => {
-    const wrapper = await mountWith([
-      maintItem({
-        id: 756,
-        status: 'draft',
-        archive_type: 'PROJECT',
-        archive_status: 'submitted',
-      }),
-    ])
-    expect(bucketsOf(wrapper)).toEqual({ pending: [], submitted: [756], archived: [] })
-  })
-
-  it('③ 「归档后修改」中的维护档（档案 archived）→ 仍在「已归档」，**不进**「已提交」', async () => {
-    const wrapper = await mountWith([
-      maintItem({ archive_status: 'archived', status: 'finalized' }),
-    ])
-    expect(bucketsOf(wrapper)).toEqual({ pending: [], submitted: [], archived: [631] })
-  })
-
-  it('③-b 有意口径（源码）：教师端只用**不带 WithAmend** 的档案状态映射 ⇒ 不出现「· 修改中」后缀', () => {
-    const raw = source('./TeacherArchiveTabs.vue')
-    expect(raw).toContain('archiveStatusText(row.item.archive_status)')
-    expect(raw).toContain('archiveStatusTag(row.item.archive_status)')
-    expect(raw).not.toContain('archiveStatusTextWithAmend')
-    expect(raw).not.toContain('archiveStatusTagWithAmend')
-  })
-
-  it('④ 「审核状态」列按**行类型分岔**：材料 cancelled + 档案 submitted → 显示「审核中」', async () => {
-    const wrapper = await mountWith(
-      [maintItem({ status: 'cancelled', archive_status: 'submitted' })],
-      true,
-    )
-    const vm = wrapper.vm as unknown as { activeTab: string }
-    vm.activeTab = 'submitted'
-    await nextTick()
-    await vi.waitFor(() => expect(wrapper.text()).toContain('审核中'))
-    const text = wrapper.text()
-    // 档案状态（submitted）必须出现；材料状态（cancelled）**不得**漏进该列
-    expect(text).not.toContain('已取消')
-    expect(text).not.toContain('已作废')
-    expect(text).not.toContain('cancelled')
-  })
-
-  it('⑤ 反向：**首次提交后未归档**的维护档（档案 draft + 材料 submitted）仍留在「我维护中」', async () => {
-    const wrapper = await mountWith([maintItem({ archive_status: 'draft', status: 'submitted' })])
-    expect(bucketsOf(wrapper)).toEqual({ pending: [631], submitted: [], archived: [] })
-  })
-
-  it('⑥ F3：材料状态与档案级标签**并呈**于同一单元格（材料「已提交」+「档案 · 草稿」）', async () => {
-    const wrapper = await mountWith(
-      [maintItem({ status: 'finalized', archive_status: 'draft' })],
-      true,
-    )
-    await vi.waitFor(() => expect(wrapper.text()).toContain('档案 · 草稿'))
-    // 材料状态**仍在**（没有被档案级标签顶掉）—— 两态并呈，不是替换
-    expect(wrapper.text()).toContain('已提交')
-  })
-
-  it('⑦ F3 反向：archive_status 为空 → 只渲染材料状态，**不渲染**空 tag', async () => {
-    const item = maintItem({ status: 'draft' })
-    delete (item as Record<string, unknown>).archive_status
-    const wrapper = await mountWith([item], true)
-    await vi.waitFor(() => expect(wrapper.text()).toContain('草稿'))
-    expect(wrapper.text()).not.toContain('档案 · ')
-  })
-
-  /* ---------------- 2026-10-17（用户需求）：已归档按年筛选 ---------------- */
-
-  it('⑧ 已归档按年筛选：年份候选**去重且倒序**，默认「全部年份」', async () => {
-    const wrapper = await mountWith([
-      maintItem({ id: 801, archive_id: 802, year: 2026, archive_status: 'archived' }),
-      maintItem({ id: 803, archive_id: 804, year: 2025, archive_status: 'archived' }),
-      maintItem({ id: 805, archive_id: 802, year: 2026, archive_status: 'archived' }),
-    ])
-    const vm = wrapper.vm as unknown as {
-      archivedYear: number | null
-      archivedYearOptions: number[]
-      archivedRowsFiltered: Array<{ id: number }>
-    }
-    expect(vm.archivedYearOptions).toEqual([2026, 2025])
-    expect(vm.archivedYear).toBeNull()
-    expect(vm.archivedRowsFiltered.map((row) => row.id).sort()).toEqual([801, 803, 805])
-  })
-
-  it('⑨ 选中年份 → 只保留该年；清空 → 恢复全部', async () => {
-    const wrapper = await mountWith([
-      maintItem({ id: 801, archive_id: 802, year: 2026, archive_status: 'archived' }),
-      maintItem({ id: 803, archive_id: 804, year: 2025, archive_status: 'archived' }),
-    ])
-    const vm = wrapper.vm as unknown as {
-      archivedYear: number | null
-      archivedRowsFiltered: Array<{ id: number }>
-    }
-    vm.archivedYear = 2025
+    mocks.listItems.mockResolvedValue({ items: [], total: 0 })
+    const wrapper = mountPanel()
     await flushPromises()
-    expect(vm.archivedRowsFiltered.map((row) => row.id)).toEqual([803])
-    vm.archivedYear = null
+    const vm = wrapper.vm as unknown as { setTab: (tab: string) => void }
+
+    vm.setTab('pending')
     await flushPromises()
-    expect(vm.archivedRowsFiltered.map((row) => row.id).sort()).toEqual([801, 803])
-  })
+    expect(wrapper.findAll('.archive-row')).toHaveLength(1)
 
-  it('⑩ 选中年份在新数据里消失 → **自动回到「全部年份」**（避免表格莫名空掉）', async () => {
-    const wrapper = await mountWith([
-      maintItem({ id: 801, archive_id: 802, year: 2026, archive_status: 'archived' }),
-      maintItem({ id: 803, archive_id: 804, year: 2025, archive_status: 'archived' }),
-    ])
-    const vm = wrapper.vm as unknown as {
-      items: Array<Record<string, unknown>>
-      archivedYear: number | null
-      archivedYearOptions: number[]
-    }
-    vm.archivedYear = 2025
+    vm.setTab('submitted')
     await flushPromises()
-    // 数据刷新后只剩 2026（模拟"该年的档案被删/改"）→ watch 回落到 null
-    vm.items = [maintItem({ id: 801, archive_id: 802, year: 2026, archive_status: 'archived' })]
-    await vi.waitFor(() => expect(vm.archivedYear).toBeNull())
-    expect(vm.archivedYearOptions).toEqual([2026])
-  })
+    expect(wrapper.findAll('.archive-row')).toHaveLength(1)
 
-
-  it('⑪ 已归档年份筛选改为分页标签，不再使用下拉框', () => {
-    const code = source('./TeacherArchiveTabs.vue')
-    expect(code).toContain('class="archived-year-tabs"')
-    expect(code).toContain('@click="archivedYear = year"')
-    expect(code).not.toContain('<el-select')
-  })
-})
-
-/**
- * Phase 191：进入“我的档案”不再自动物理清理草稿；草稿只能显式撤销。
- */
-describe('Phase 191：不再自动清理手工草稿', () => {
-  it('挂载时只拉列表，不调用 discardStaleDrafts', async () => {
-    const wrapper = factory()
+    vm.setTab('archived')
     await flushPromises()
+    expect(wrapper.findAll('.archive-row')).toHaveLength(1)
 
-    expect(mocks.order).toEqual(['load'])
-    expect(mocks.discardStale).not.toHaveBeenCalled()
-    wrapper.unmount()
-  })
-})
+    vm.setTab('assigned')
+    await flushPromises()
+    expect(wrapper.findAll('.archive-row')).toHaveLength(3)
 
-/**
- * Phase 178 → **Phase 239**（2026-11-20 用户裁决）：
- *
- * 用户原话：「我维护的档案改为维护档案，**去掉配置我的维护档案，维护档案，项目档案等选项**；
- * 提供应报，已归档，审核中，待填报等点击标题，在下面看到对应的档案」。
- *
- * 教师端的选择是「**保留四个状态页签，只去掉类型筛选**」（AskUserQuestion）。
- * 所以这里钉的变成「撤掉之后还剩什么」：
- * - 类型三段按钮与它的计数**不在了**（`ArchiveTypeFilter` / `typeFilter` / `typeCounts` 全删）；
- * - 列表内的**类型分组标题仍在**（个人在前、项目在后，空组不出现）——
- *   老师还是要知道哪几行是项目档案；
- * - 每行的类型标签仍是「维护档案 / 项目档案」（不是「个人档案」）；
- * - 点卡片仍 emit `open-archive-tab` —— 筛选去掉不该影响进入详情。
- */
-describe('TeacherArchiveTabs Phase 239：类型筛选已撤、分组保留', () => {
-  /** 一条可进「我维护中」的行（档案 draft，未被归档 / 在审）。 */
-  function item(over: Record<string, unknown> = {}) {
-    return {
-      id: 1001,
-      year: 2026,
-      term: 0,
-      status: 'draft',
-      item_status: 'draft',
-      archive_id: 100,
-      archive_type: 'MAINTENANCE',
-      form_id: 11,
-      form_name: '教研活动记录',
-      entry_code: 'S1-1',
-      project_name: null,
-      member_role: null,
-      deadline: null,
-      owner_name: '刘跃娟',
-      ...over,
-    }
-  }
-
-  function factory(): ReturnType<typeof mount> {
-    return mount(TeacherArchiveTabs, {
-      attachTo: document.body,
-      global: { plugins: [ElementPlus], stubs: STUBS },
-    })
-  }
-
-  async function mountWith(items: Record<string, unknown>[]): Promise<ReturnType<typeof mount>> {
-    mocks.listItems.mockResolvedValue({ items, total: items.length })
-    const wrapper = factory()
-    await vi.waitFor(() => {
-      const vm = wrapper.vm as unknown as { items: unknown[] }
-      expect(vm.items.length).toBe(items.length)
-    })
-    return wrapper
-  }
-
-  function groupTitles(wrapper: ReturnType<typeof mount>): string[] {
-    return wrapper.findAll('.type-group-title').map((el) => el.text().replace(/\s+/g, ' '))
-  }
-
-  function cardTypeLabels(wrapper: ReturnType<typeof mount>): string[] {
-    return wrapper.findAll('.archive-row__title .el-tag').map((el) => el.text())
-  }
-
-  /** 两条个人（其中一条 `archive_type` 为 null 的老数据）+ 一条项目。 */
-  const MIXED = [
-    item({ id: 1001, archive_id: 151, entry_code: 'S1-1', form_name: '个人材料A' }),
-    item({
-      id: 1002,
-      archive_id: 152,
-      entry_code: 'S2-2',
-      form_name: '个人材料B',
-      archive_type: null,
-    }),
-    item({
-      id: 1003,
-      archive_id: 153,
-      entry_code: null,
-      form_name: null,
-      archive_type: 'PROJECT',
-      project_name: '课程建设项目',
-      member_role: 'OWNER',
-    }),
-  ]
-
-  it('① 顶部不再有「全部 / 维护档案 / 项目档案」三段筛选', async () => {
-    const wrapper = await mountWith(MIXED)
-    expect(wrapper.find('.archive-type-filter').exists()).toBe(false)
-    expect(wrapper.find('.type-filter-bar').exists()).toBe(false)
-    // 三段计数文案（`全部 (3)` 这类）不许再出现
-    expect(wrapper.text()).not.toContain('全部 (')
-    // 三个类型都还在列表里（没有筛选 = 全都看得见）
-    expect(wrapper.text()).toContain('个人材料A')
-    expect(wrapper.text()).toContain('课程建设项目')
-  })
-
-  it('② 列表内仍按类型分组：个人在前、项目在后，空组不出现', async () => {
-    const wrapper = await mountWith(MIXED)
-    expect(groupTitles(wrapper)).toEqual(['维护档案（2）', '项目档案（1）'])
-  })
-
-  it('③ 每行的类型标签仍是「维护档案 / 项目档案」（老数据也算维护档案）', async () => {
-    const wrapper = await mountWith(MIXED)
-    const labels = cardTypeLabels(wrapper)
-    expect(labels).toContain('维护档案')
-    expect(labels).toContain('项目档案')
-    expect(labels).not.toContain('个人档案')
-  })
-
-  it('④ 点卡片仍 emit (open-archive-tab, archive_id, content)', async () => {
-    const wrapper = await mountWith(MIXED)
-    const cards = wrapper.findAll('.archive-row')
-    expect(cards.length).toBeGreaterThan(0)
-    await cards[0].trigger('click')
-    await vi.waitFor(() =>
-      expect(wrapper.emitted('open-archive-tab')?.[0]?.[1]).toBe('content'),
-    )
+    // 未知值不炸页面（保持当前筛选）
+    vm.setTab('whatever')
+    await flushPromises()
+    expect(wrapper.findAll('.archive-row')).toHaveLength(3)
   })
 })

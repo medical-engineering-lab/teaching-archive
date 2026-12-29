@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { EChartsOption } from 'echarts'
 import RoleTag from '@/components/RoleTag.vue'
 /**
@@ -36,6 +36,10 @@ import { itemSourceLabel } from '@/utils/maintenanceStatus'
 import { maintenanceStatusLabel, maintenanceStatusTag } from '@/utils/maintenanceStatus'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/notify'
+import TablePager from '@/components/TablePager.vue'
+import { useTablePageSize } from '@/utils/tablePager'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { useClientTableSort, useServerTableSort } from '@/composables/useTableSort'
 import { debouncedRefresh, onRealtime, onRealtimeReady } from '@/utils/realtime'
 
 /**
@@ -82,6 +86,12 @@ const overview = ref<StatisticsOverview | null>(null)
 const trendPoints = ref<TrendPoint[]>([])
 const missingRows = ref<MissingRow[]>([])
 const missingTotal = ref(0)
+/** Phase 348：缺失明细表全量排序 + 客户端分页（与维度表同一套口径）。 */
+const { onSortChange: onMissingSortChange, sortedRows: sortedMissingRows } =
+  useClientTableSort<MissingRow>(missingRows)
+const { page: missingPage, pageRows: missingPageRows } = usePagedRows(
+  () => sortedMissingRows.value,
+)
 const sourceRows = ref<{ key: string; label: string; value: number }[]>([])
 
 const level = ref<Level>(baseLevel(scopeKind.value))
@@ -92,11 +102,22 @@ const deptFilter = ref<number | null>(
 )
 const deptLabel = ref('')
 const dimRows = ref<DimensionStatRow[]>([])
+/** 2026-12-22：维度表补客户端分页。 */
+/** Phase 348：教师明细是服务端分页 → 列头排序走后端白名单；其余维度表是全量 → 前端全量排序。 */
+const { onSortChange: onDimSortChange, sortedRows: sortedDimRows } = useClientTableSort(dimRows)
+const { page: dimPage, pageRows: dimPageRows } = usePagedRows(() => sortedDimRows.value)
 const teacherRows = ref<MaintenanceTeacherRow[]>([])
 const teacherTotal = ref(0)
 const teacherPage = ref(1)
 const teacherKeyword = ref('')
-const TEACHER_PAGE_SIZE = 20
+const { sortBy: teacherSortBy, sortOrder: teacherSortOrder, onSortChange: onTeacherSortChange } =
+  useServerTableSort('user_id', 'asc')
+watch([teacherSortBy, teacherSortOrder], () => {
+  teacherPage.value = 1
+  void loadTeachers()
+})
+// Phase 343：每页条数读全站共享那份（默认 20，可切 20/50/100）
+const { pageSize } = useTablePageSize()
 
 const yearOptions = computed(() => {
   const set = new Set<number>(trendPoints.value.map((point) => point.year))
@@ -104,14 +125,43 @@ const yearOptions = computed(() => {
   return [...set].sort((a, b) => b - a)
 })
 
+/**
+ * 五张核心卡（Phase 248 定口径 / **Phase 250 改默认范围**）。
+ *
+ * ```text
+ * Phase 248：四张卡是「所选学年」，只有「档案总数」是历年累计 —— 用户看到 163 > 77 以为算错，
+ *            当时只补了口径说明（档案总数副信息写「全部学年累计」）。
+ * Phase 250（2026-12-02 用户裁决）：
+ *   > 教研室主任看到的应该是当期的教案而不是全部，可以做一个选项查看历年的教案，
+ *   > 但是当前只能看本年的档案
+ *   所以「档案总数」**改为所选学年**（默认当前学年 = 77），
+ *   历年规模单独挪到最后一张「历年累计」卡（想看往年就切上面的学年下拉 / 看这张）。
+ * ```
+ *
+ * 一句话：**默认只看当期，历年是另一个入口**，不再把累计混在"总数"里。
+ */
 const metricCards = computed(() => {
   const data = overview.value
+  const span = year.value ? `${year.value}-${year.value + 1} 学年` : '当前学年'
   return [
-    { label: '档案总数', value: data ? String(data.total_archives) : '—' },
-    { label: '本学年档案', value: data ? String(data.year_archives) : '—' },
-    { label: '应提交', value: data ? String(data.required_count) : '—' },
-    { label: '已归档', value: data ? String(data.completed_count) : '—' },
-    { label: '完成率', value: data ? `${data.completion_rate.toFixed(1)}%` : '—' },
+    {
+      label: '档案总数',
+      value: data ? String(data.year_archives) : '—',
+      hint: span,
+    },
+    { label: '应提交', value: data ? String(data.required_count) : '—', hint: span },
+    { label: '已归档', value: data ? String(data.completed_count) : '—', hint: span },
+    {
+      label: '完成率',
+      value: data ? `${data.completion_rate.toFixed(1)}%` : '—',
+      hint: '已归档 / 应提交',
+    },
+    {
+      // 历年规模仍要能看到（往年留档 86 条不能凭空消失），但它是**另一张卡**，不冒充"总数"
+      label: '历年累计',
+      value: data ? String(data.total_archives) : '—',
+      hint: '含往年留档',
+    },
   ]
 })
 
@@ -163,7 +213,9 @@ async function loadTeachers(): Promise<void> {
     department_id: deptFilter.value,
     keyword: teacherKeyword.value.trim() || null,
     page: teacherPage.value,
-    page_size: TEACHER_PAGE_SIZE,
+    page_size: pageSize.value,
+    sort_by: teacherSortBy.value,
+    sort_order: teacherSortOrder.value,
   })
   teacherRows.value = result.items
   teacherTotal.value = result.total
@@ -412,6 +464,7 @@ onBeforeUnmount(() => {
             <el-card shadow="never" class="metric-card">
               <div class="metric-label">{{ card.label }}</div>
               <div class="metric-value">{{ card.value }}</div>
+              <div class="metric-hint">{{ card.hint }}</div>
             </el-card>
           </el-col>
         </el-row>
@@ -466,23 +519,24 @@ onBeforeUnmount(() => {
 
         <el-table
           v-if="level !== 'teacher'"
-          :data="dimRows"
+          :data="dimPageRows"
           border
           size="small"
           class="table-scroll"
           @row-click="onDimensionRowClick"
+          @sort-change="onDimSortChange"
         >
-          <el-table-column label="名称" min-width="180" show-overflow-tooltip>
+          <el-table-column prop="name" label="名称" min-width="180" show-overflow-tooltip sortable="custom">
             <template #default="{ row }">{{ row.name ?? '未分配' }}</template>
           </el-table-column>
-          <el-table-column prop="archive_count" label="档案数" width="90" align="center" />
-          <el-table-column prop="required_count" label="应提交" width="90" align="center" />
-          <el-table-column prop="pending_count" label="待提交" width="90" align="center" />
-          <el-table-column prop="reviewing_count" label="审核中" width="90" align="center" />
-          <el-table-column prop="rejected_count" label="已退回" width="90" align="center" />
-          <el-table-column prop="completed_count" label="已归档" width="90" align="center" />
-          <el-table-column prop="overdue_count" label="逾期" width="80" align="center" />
-          <el-table-column label="完成率" width="200">
+          <el-table-column prop="archive_count" label="档案数" width="90" align="center" sortable="custom" />
+          <el-table-column prop="required_count" label="应提交" width="90" align="center" sortable="custom" />
+          <el-table-column prop="pending_count" label="待提交" width="90" align="center" sortable="custom" />
+          <el-table-column prop="reviewing_count" label="审核中" width="90" align="center" sortable="custom" />
+          <el-table-column prop="rejected_count" label="已退回" width="90" align="center" sortable="custom" />
+          <el-table-column prop="completed_count" label="已归档" width="90" align="center" sortable="custom" />
+          <el-table-column prop="overdue_count" label="逾期" width="80" align="center" sortable="custom" />
+          <el-table-column prop="completion_rate" label="完成率" width="200" sortable="custom">
             <template #default="{ row }">
               <el-progress
                 :percentage="clampPercent(row.completion_rate)"
@@ -495,20 +549,28 @@ onBeforeUnmount(() => {
             <el-empty description="本学年暂无数据" />
           </template>
         </el-table>
+        <TablePager v-if="level !== 'teacher'" v-model:page="dimPage" :total="dimRows.length" />
 
         <template v-else>
-          <el-table :data="teacherRows" border size="small" class="table-scroll">
-            <el-table-column prop="user_name" label="教师" min-width="140" show-overflow-tooltip />
+          <el-table
+            :data="teacherRows"
+            border
+            size="small"
+            class="table-scroll"
+            @sort-change="onTeacherSortChange"
+          >
+            <el-table-column prop="user_name" label="教师" min-width="140" show-overflow-tooltip sortable="custom" />
             <el-table-column
               prop="department_name"
               label="教研室"
               min-width="140"
               show-overflow-tooltip
+              sortable="custom"
             />
-            <el-table-column prop="items_total" label="维护项" width="90" align="center" />
-            <el-table-column prop="done" label="已完成" width="90" align="center" />
-            <el-table-column prop="reviewing" label="审核中" width="90" align="center" />
-            <el-table-column prop="archived" label="已归档" width="90" align="center" />
+            <el-table-column prop="items_total" label="维护项" width="90" align="center" sortable="custom" />
+            <el-table-column prop="done" label="已完成" width="90" align="center" sortable="custom" />
+            <el-table-column prop="reviewing" label="审核中" width="90" align="center" sortable="custom" />
+            <el-table-column prop="archived" label="已归档" width="90" align="center" sortable="custom" />
             <el-table-column label="完成率" width="200">
               <template #default="{ row }">
                 <el-progress
@@ -522,16 +584,12 @@ onBeforeUnmount(() => {
               <el-empty description="本学年暂无教师维护数据" />
             </template>
           </el-table>
-          <div class="pager">
-            <el-pagination
-              v-model:current-page="teacherPage"
-              :page-size="TEACHER_PAGE_SIZE"
-              :total="teacherTotal"
-              layout="total, prev, pager, next"
-              :disabled="!teacherTotal"
-              @current-change="onTeacherPageChange"
-            />
-          </div>
+          <TablePager
+            v-model:page="teacherPage"
+            :total="teacherTotal"
+            @update:page="onTeacherPageChange"
+            @update:page-size="loadTeachers"
+          />
         </template>
       </el-card>
 
@@ -539,14 +597,15 @@ onBeforeUnmount(() => {
         <template #header>缺失清单（{{ missingTotal }} 项）</template>
         <el-table
           v-if="missingRows.length"
-          :data="missingRows"
+          :data="missingPageRows"
           border
           size="small"
           max-height="360"
           class="table-scroll"
+          @sort-change="onMissingSortChange"
         >
-          <el-table-column prop="title" label="档案 / 任务项" min-width="200" show-overflow-tooltip />
-          <el-table-column label="负责人" width="150">
+          <el-table-column prop="title" label="档案 / 任务项" min-width="200" show-overflow-tooltip sortable="custom" />
+          <el-table-column prop="responsible_name" label="负责人" width="150" sortable="custom">
             <template #default="{ row }">
               <span class="person-cell">
                 {{ row.responsible_name ?? '—' }}
@@ -554,13 +613,13 @@ onBeforeUnmount(() => {
               </span>
             </template>
           </el-table-column>
-          <el-table-column prop="college_name" label="学院" width="130" show-overflow-tooltip />
-          <el-table-column prop="department_name" label="教研室" width="130" show-overflow-tooltip />
-          <el-table-column prop="category_name" label="栏目" width="150" show-overflow-tooltip />
-          <el-table-column label="截止" width="110">
+          <el-table-column prop="college_name" label="学院" width="130" show-overflow-tooltip sortable="custom" />
+          <el-table-column prop="department_name" label="教研室" width="130" show-overflow-tooltip sortable="custom" />
+          <el-table-column prop="category_name" label="栏目" width="150" show-overflow-tooltip sortable="custom" />
+          <el-table-column prop="deadline" label="截止" width="110" sortable="custom">
             <template #default="{ row }">{{ row.deadline ?? '—' }}</template>
           </el-table-column>
-          <el-table-column prop="overdue_days" label="逾期天数" width="100" align="center" />
+          <el-table-column prop="overdue_days" label="逾期天数" width="100" align="center" sortable="custom" />
           <el-table-column label="状态" width="100">
             <template #default="{ row }">
               <el-tag size="small" :type="maintenanceStatusTag(row.status)">
@@ -569,6 +628,7 @@ onBeforeUnmount(() => {
             </template>
           </el-table-column>
         </el-table>
+        <TablePager v-if="missingRows.length" v-model:page="missingPage" :total="missingRows.length" />
         <el-empty v-else description="本学年没有缺失档案" />
       </el-card>
 
@@ -619,6 +679,17 @@ onBeforeUnmount(() => {
   font-size: 22px;
   font-weight: 600;
   color: #303133;
+}
+
+/* 副信息：说明这张卡算的是哪一段（历年累计 / 哪个学年），一行灰字 */
+.metric-hint {
+  margin-top: 4px;
+  /* 两行高度固定：文案长的卡换行也不会把整排卡片撑得高低不齐 */
+  min-height: 32px;
+  font-size: 12px;
+  line-height: 1.35;
+  color: #a8abb2;
+  word-break: break-all;
 }
 
 .status-row {

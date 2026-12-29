@@ -125,6 +125,30 @@ class ArchiveBatchAssignResult(BaseModel):
     failed: list[ArchiveBatchAssignFailure] = []
 
 
+class ArchiveBatchUnassignRequest(BaseModel):
+    """Phase 268（2026-12-03 用户口径）：「批量取消分配」—— 退回未分配池。
+
+    与批量分配同一套「逐条尽力而为」语义，同样**上限 100**。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    archive_ids: list[int] = Field(
+        min_length=1,
+        max_length=100,
+        description="要取消分配的档案 id（重复值会被去重，顺序保留）",
+    )
+
+
+class ArchiveBatchUnassignResult(BaseModel):
+    """批量取消分配结果：退回成功 / 本来就没分配 / 失败（带原因）。"""
+
+    total: int = 0
+    unassigned: list[int] = []
+    skipped: list[int] = []
+    failed: list[ArchiveBatchAssignFailure] = []
+
+
 class AnnualTaskTarget(BaseModel):
     """一个发布目标（某教研室 / 院系节点本身）的盘点与结果。"""
 
@@ -489,10 +513,14 @@ class ArchiveDeleteResult(BaseModel):
 
 
 class ArchiveBatchDeleteRequest(BaseModel):
-    """批量删除已归档档案（软删除，可从“含已删除”恢复）。"""
+    """批量删除已归档档案（软删除，可从“含已删除”恢复）。
+
+    2026-12-04（用户口径「去掉单次最多删除50的限制」）：**取消 50 条上限**，
+    只保留"至少 1 条 + 去重 + 正整数"的合法性校验。一次勾多少就删多少。
+    """
 
     model_config = ConfigDict(extra="forbid")
-    archive_ids: list[int] = Field(min_length=1, max_length=50)
+    archive_ids: list[int] = Field(min_length=1)
     reason: str | None = Field(default=None, max_length=500)
 
     @field_validator("archive_ids")

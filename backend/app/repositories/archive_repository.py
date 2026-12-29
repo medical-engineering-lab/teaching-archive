@@ -32,9 +32,13 @@ from app.models.archive import (
     ArchiveVersion,
     ArchiveViewGrant,
 )
+from app.models.archive_check import ArchiveCheckScore
+from app.models.category import ArchiveCategory
+from app.models.department import Department
 from app.models.enums import ArchiveStatus, DataScope, TaskItemStatus
 from app.models.review import ReviewRecord
 from app.models.task import ArchiveAnnualTask, ArchiveAnnualTaskItem
+from app.models.user import User
 from app.repositories.archive_grant_repository import valid_grant_condition
 
 # 排序白名单：禁止把用户输入直接拼进 ORDER BY
@@ -45,6 +49,23 @@ SORTABLE_COLUMNS: dict[str, Any] = {
     "name": Archive.name,
     "archive_no": Archive.archive_no,
     "status": Archive.status,
+    # Phase 348：档案检查 / 档案中心列表的列排序 —— 负责人姓名、归属部门名、评级。
+    # 这些列不在 archive 表内，`search()` 里按 `SORT_JOINS` 条件性 JOIN 对应表。
+    "responsible_name": User.real_name,
+    "department_name": Department.name,
+    "check_level": ArchiveCheckScore.level,
+}
+
+# `SORTABLE_COLUMNS` 里需要 JOIN 到 archive 的排序字段 → 对应的 JOIN 表达式。
+# 用 LEFT OUTER JOIN：没负责人 / 没评分 / 未设归属的档案不因排序被过滤掉。
+_SORT_JOINS: dict[str, Any] = {
+    "responsible_name": (User, User.id == Archive.responsible_user_id),
+    "department_name": (Department, Department.id == Archive.department_id),
+    "check_level": (
+        ArchiveCheckScore,
+        (ArchiveCheckScore.archive_id == Archive.id)
+        & ArchiveCheckScore.deleted_at.is_(None),
+    ),
 }
 
 _EXCLUDED_FOR_REQUIRED = (str(TaskItemStatus.WAIVED), str(TaskItemStatus.CANCELLED))
@@ -171,12 +192,44 @@ def _apply_filters(
     source: str | None = None,
     archive_type: str | None = None,
     conversion_status: str | None = None,
+    scope_kind: str | None = None,
+    check_level: str | None = None,
     created_from: dt.datetime | None = None,
     created_to: dt.datetime | None = None,
     now: dt.datetime | None = None,
+    include_inactive_category: bool = False,
 ) -> Select[Any]:
     if not include_deleted:
         stmt = stmt.where(Archive.deleted_at.is_(None))
+    # 2026-12-23 用户口径：停用栏目（`archive_category.status=0`）下的存量档案
+    # 在「各个端」隐藏（档案中心 / 工作台 / 教师端我的档案）。
+    # 不写死状态值：子查询即唯一口径（status=1 且未软删）。
+    if not include_inactive_category:
+        stmt = stmt.where(
+            Archive.category_id.in_(
+                select(ArchiveCategory.id).where(
+                    ArchiveCategory.deleted_at.is_(None),
+                    ArchiveCategory.status == 1,
+                )
+            )
+        )
+    # Phase 327：「档案检查」页要区分院系档案（department_id == college_id）与教研室档案
+    if scope_kind == "college":
+        stmt = stmt.where(Archive.department_id == Archive.college_id)
+    elif scope_kind == "department":
+        stmt = stmt.where(Archive.department_id != Archive.college_id)
+    # Phase 346：「档案检查」页要能只看未评 / 只看某个等级。
+    # 用 EXISTS 而不是 JOIN：JOIN 会在没有评分时过滤掉档案（`unrated` 反而查不到），
+    # 且 `uq_archive_check_score_active` 已保证一份档案最多一条有效结论，不需要去重。
+    if check_level:
+        scored = select(ArchiveCheckScore.id).where(
+            ArchiveCheckScore.archive_id == Archive.id,
+            ArchiveCheckScore.deleted_at.is_(None),
+        )
+        if check_level == "unrated":
+            stmt = stmt.where(~scored.exists())
+        else:
+            stmt = stmt.where(scored.where(ArchiveCheckScore.level == check_level).exists())
     if spec_clauses is not None:
         stmt = stmt.where(visibility_condition(spec_clauses, now=now))
     if keyword:
@@ -301,6 +354,12 @@ async def search(
 ) -> tuple[list[Archive], int]:
     stmt = _apply_filters(select(Archive), spec_clauses=spec_clauses, **filters)
     column = SORTABLE_COLUMNS.get(sort_by, Archive.created_at)
+    # Phase 348：按负责人姓名 / 归属部门名 / 评级排序时需要 JOIN 对应表。
+    # 用 outerjoin 而非 join：无该关联的档案仍保留在列表里（排在空值端）。
+    join_spec = _SORT_JOINS.get(sort_by)
+    if join_spec is not None:
+        target, onclause = join_spec
+        stmt = stmt.outerjoin(target, onclause)
     order = column.desc() if sort_order.lower() == "desc" else column.asc()
     stmt = stmt.order_by(order, Archive.id.asc())
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0

@@ -1,16 +1,19 @@
 /**
- * Phase 91 §2.7：`ArchiveContentTab` 顶部横幅文案**按档案类型分流** ——
- * 此前写死维护档案口径（「维护档案不走审核…」），项目档案打开时文案串型。
+ * Phase 91 §2.7 的**横幅已被 Phase 260 撤下**（2026-12-02 用户口径「去掉灰色的解释文字」）。
  *
- * 本组件是薄外壳（内层 `ArchiveEntryContent` 打 stub），只断言 `el-alert` 的文案计算。
+ * ```text
+ * 改前  材料清单页签顶部一条 el-alert：按档案类型分流（项目档案 / 仅文件项目 / 维护档案）
+ * 改后  没有这条灰条；口径写进代码注释，靠能力位与顶部主操作表达
+ * ```
+ *
+ * 本组件仍是薄外壳（内层 `ArchiveEntryContent` 打 stub），所以这里只钉两件事：
+ * 灰条不再出现、内层内容照常渲染（别把外壳做成空壳）。
  */
 import { describe, expect, it } from 'vitest'
 import { mount } from '@vue/test-utils'
 import ElementPlus from 'element-plus'
 
 import ArchiveContentTab from '@/components/ArchiveContentTab.vue'
-
-const MAINTENANCE_TIP = '维护档案不走审核：保存即生成内容版本，可随时回退；作废只改状态，不删版本与文件。'
 
 function factory(props: Record<string, unknown> = {}) {
   return mount(ArchiveContentTab, {
@@ -22,32 +25,23 @@ function factory(props: Record<string, unknown> = {}) {
   })
 }
 
-describe('ArchiveContentTab 横幅文案分流（Phase 91 §2.7）', () => {
-  it('维护档案（MAINTENANCE）→ 原文案逐字保留', () => {
-    const wrapper = factory({ archiveType: 'MAINTENANCE' })
-    expect(wrapper.find('.el-alert').text()).toContain(MAINTENANCE_TIP)
-  })
-
-  it('项目档案（PROJECT，有表）→ 项目口径，不含「维护档案不走审核」', () => {
-    const wrapper = factory({ archiveType: 'PROJECT', hasForm: true })
-    const text = wrapper.find('.el-alert').text()
-    expect(text).toContain('项目档案先由协作人确认')
-    expect(text).toContain('无审核人时直接归档')
+describe('Phase 260：材料清单页签不再有灰色说明条', () => {
+  it.each([
+    ['项目档案（有表）', { archiveType: 'PROJECT', hasForm: true }],
+    ['项目档案（仅文件）', { archiveType: 'PROJECT', hasForm: false }],
+    ['维护档案', { archiveType: 'MAINTENANCE' }],
+    ['老调用方（不传 archiveType）', {}],
+  ])('%s → 没有任何 el-alert，也没有那几句说明', (_name, props) => {
+    const wrapper = factory(props)
+    expect(wrapper.find('.el-alert').exists()).toBe(false)
+    const text = wrapper.text()
+    expect(text).not.toContain('项目档案先由协作人确认')
     expect(text).not.toContain('维护档案不走审核')
+    expect(text).not.toContain('仅文件项目')
   })
 
-  it('项目档案（PROJECT，仅文件 hasForm=false）→ 仅文件项目口径，无审核人直接归档', () => {
-    const wrapper = factory({ archiveType: 'PROJECT', hasForm: false })
-    const text = wrapper.find('.el-alert').text()
-    // Phase 154：项目附件收敛为「文件材料」，口径文案改名「仅文件项目」
-    expect(text).toContain('仅文件项目')
-    expect(text).not.toContain('仅附件项目')
-    expect(text).toContain('无审核人时直接归档')
-    expect(text).not.toContain('维护档案不走审核')
-  })
-
-  it('未传 archiveType（老调用方）→ 回落维护档案原文案（向后兼容）', () => {
-    const wrapper = factory()
-    expect(wrapper.find('.el-alert').text()).toContain(MAINTENANCE_TIP)
+  it('内层材料清单照常渲染（外壳不是空壳）', () => {
+    const wrapper = factory({ archiveType: 'PROJECT' })
+    expect(wrapper.findComponent({ name: 'ArchiveEntryContent' }).exists()).toBe(true)
   })
 })

@@ -497,6 +497,9 @@ class MaintenanceItemRead(BaseModel):
     form_no: str | None = None
     form_name: str | None = None
     entry_code: str | None = None
+    # 2026-12-23：材料标题（`maintenance_item.title`，如「佐证材料」）——
+    # 教师端「我的档案」据此识别佐证行，不把它当正文材料决定逾期/截止。
+    title: str | None = None
     # 2026-10-05：维护配置的说明（教师端列表直接展示）
     remark: str | None = None
     # Phase 47：项目档案在教师端列表要显示的「项目名称 / 负责人 / 我在项目里的角色」

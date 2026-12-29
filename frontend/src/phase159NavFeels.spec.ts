@@ -60,8 +60,10 @@ describe('router/loaders：路由与预取共用同一批 loader', () => {
     expect(keys).not.toContain('/login')
     expect(keys).not.toContain('/forms/instances/:instanceId')
     expect(keys.every((k) => k.startsWith('/'))).toBe(true)
-    // 上限守住：菜单最多 6 项，预取表不该无限膨胀
-    expect(keys.length).toBeLessThanOrEqual(12)
+    // 上限守住：预取表不该无限膨胀。
+    // Phase 346（2026-12-09）：新增 `/archive-check/stats`（评级统计），12 → 14 —— 上限跟着
+    // 真实页面数走，仍然是「手写白名单」而不是把路由表整个塞进来。
+    expect(keys.length).toBeLessThanOrEqual(14)
   })
 
   it('同一个路径只预取一次（第二次返回同一个 Promise，不重复请求）', () => {
@@ -300,22 +302,17 @@ describe('DashboardView：一次性就绪、空态一行字', () => {
     expect(VIEW).toContain('v-for="metric in metrics"')
   })
 
-  it('学院完成率带解释（已完成/总数）', () => {
-    // Phase 160 热修：`ov?.items.completion_rate` → `ov?.items?.completion_rate`。
-    // 早先那版只保护了 `ov`：后端少下发 `items`（或返回 null）时照样抛
-    // `Cannot read properties of undefined (reading 'completion_rate')`，
-    // computed 崩掉 → Vue 把整页渲染成 `<!----><!---->`，**就是白屏**。
-    // 所以这里同时断言「可选链一路延伸到叶子」。
-    expect(VIEW).toContain('pct(ov?.items?.completion_rate)')
-    expect(VIEW).not.toContain('pct(ov?.items.completion_rate)')
-    // 模板串（注释里也写了同样的表达式，用 `` `${pct(` 定位真实代码行）
-    expect(VIEW).toMatch(/value:\s*`\$\{pct\(ov\?\.items\?\.completion_rate\)\}（\$\{done\}\/\$\{total\}）`/)
-    // items / departments / review 三处都要链到叶子（Phase 160 五处隐患的焊点）
-    expect(VIEW).toContain('ov?.items?.total ?? 0')
-    expect(VIEW).toContain('ov?.items?.done ?? 0')
-    expect(VIEW).toContain('ov?.departments?.filter(')
-    expect(VIEW).toContain('ov?.review?.reviewing ?? 0')
-    // 入口处还要归一一次：TS 里的必填字段运行时可能整个缺
+  it('管理角色四卡改成档案进展（Phase 246 取代「学院完成率」那张卡）', () => {
+    // 2026-12-01 用户裁决：教研室主任 / 院系管理员 / 超管的工作台只回答「档案进展怎么样」，
+    // 数字与档案中心列表同源（后端 `GET /archives/status-summary` 就是拿列表条件逐个 count）。
+    // 「完成率 / 进行中项目 / 待落实教研室」这些管理指标去项目中心与统计分析看。
+    expect(VIEW).toContain('archiveCards')
+    expect(VIEW).toContain('fetchArchiveStatusSummary')
+    expect(VIEW).not.toContain('学院维护完成率')
+    expect(VIEW).not.toContain('pct(ov?.items?.completion_rate)')
+    // Phase 160 的那条教训仍然有效：overview 的可选链必须一路延伸到叶子
+    // （`archiveCards` 不再读它，但「待我处理」还在读 `ov?.departments`）
+    expect(VIEW).toContain('overview.value?.departments ?? []')
     expect(VIEW).toContain('function normalizeOverview(')
   })
 })

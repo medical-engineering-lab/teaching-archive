@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { onMounted, reactive, ref, watch } from 'vue'
 import {
   listOperationLogs,
   getOperationLog,
@@ -11,11 +11,25 @@ import {
 } from '@/api/logs'
 import { saveBlob, fileNameFromHeader } from '@/utils/download'
 import { notifyError } from '@/utils/notify'
+import TablePager from '@/components/TablePager.vue'
+import { useTablePageSize } from '@/utils/tablePager'
+import { useServerTableSort } from '@/composables/useTableSort'
 
 const tab = ref<'operation' | 'login'>('operation')
 const loading = ref(false)
 const page = ref(1)
-const pageSize = ref(20)
+// Phase 343：分页器与每页条数全站统一（`TablePager` + `useTablePageSize`）
+const { pageSize } = useTablePageSize()
+/** Phase 348：两张日志表列头排序走服务端白名单；切页签回到默认 id 倒序。 */
+const { sortBy, sortOrder, onSortChange, resetSort } = useServerTableSort('id', 'desc')
+watch(tab, () => {
+  page.value = 1
+  resetSort()
+})
+watch([sortBy, sortOrder], () => {
+  page.value = 1
+  void load()
+})
 
 const operationRows = ref<OperationLogRow[]>([])
 const operationTotal = ref(0)
@@ -43,6 +57,8 @@ async function load(): Promise<void> {
         result: filters.result || undefined,
         page: page.value,
         page_size: pageSize.value,
+        sort_by: sortBy.value,
+        sort_order: sortOrder.value,
       })
       operationRows.value = result.items
       operationTotal.value = result.total
@@ -53,6 +69,8 @@ async function load(): Promise<void> {
         result: filters.result || undefined,
         page: page.value,
         page_size: pageSize.value,
+        sort_by: sortBy.value,
+        sort_order: sortOrder.value,
       })
       loginRows.value = result.items
       loginTotal.value = result.total
@@ -120,12 +138,19 @@ onMounted(load)
 
       <el-tabs v-model="tab" @tab-change="load">
         <el-tab-pane label="操作日志" name="operation">
-          <el-table v-loading="loading" :data="operationRows" border size="small">
-            <el-table-column prop="username" label="用户" width="110" />
-            <el-table-column prop="module" label="模块" width="110" />
-            <el-table-column prop="operation_type" label="动作" width="140" />
+          <el-table
+            v-loading="loading"
+            :data="operationRows"
+            border
+            size="small"
+            :default-sort="{ prop: 'id', order: 'descending' }"
+            @sort-change="onSortChange"
+          >
+            <el-table-column prop="username" label="用户" width="110" sortable="custom" />
+            <el-table-column prop="module" label="模块" width="110" sortable="custom" />
+            <el-table-column prop="operation_type" label="动作" width="140" sortable="custom" />
             <el-table-column prop="target_name" label="对象" min-width="160" show-overflow-tooltip />
-            <el-table-column label="结果" width="90">
+            <el-table-column prop="result" label="结果" width="90" sortable="custom">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.result === 'SUCCESS' ? 'success' : 'danger'">
                   {{ row.result }}
@@ -133,7 +158,7 @@ onMounted(load)
               </template>
             </el-table-column>
             <el-table-column prop="request_ip" label="IP" width="130" />
-            <el-table-column label="时间" width="160">
+            <el-table-column prop="created_at" label="时间" width="160" sortable="custom">
               <template #default="{ row }">
                 {{ String(row.created_at).slice(0, 19).replace('T', ' ') }}
               </template>
@@ -144,20 +169,26 @@ onMounted(load)
               </template>
             </el-table-column>
           </el-table>
-          <el-pagination
-            v-model:current-page="page"
-            v-model:page-size="pageSize"
+          <TablePager
+            v-model:page="page"
             :total="operationTotal"
-            layout="total, prev, pager, next"
-            @current-change="load"
+            @update:page="load"
+            @update:page-size="load"
           />
         </el-tab-pane>
 
         <el-tab-pane label="登录日志" name="login">
-          <el-table v-loading="loading" :data="loginRows" border size="small">
-            <el-table-column prop="username" label="用户" width="120" />
-            <el-table-column prop="event_type" label="事件" width="100" />
-            <el-table-column label="结果" width="90">
+          <el-table
+            v-loading="loading"
+            :data="loginRows"
+            border
+            size="small"
+            :default-sort="{ prop: 'id', order: 'descending' }"
+            @sort-change="onSortChange"
+          >
+            <el-table-column prop="username" label="用户" width="120" sortable="custom" />
+            <el-table-column prop="event_type" label="事件" width="100" sortable="custom" />
+            <el-table-column prop="result" label="结果" width="90" sortable="custom">
               <template #default="{ row }">
                 <el-tag size="small" :type="row.result === 'SUCCESS' ? 'success' : 'danger'">
                   {{ row.result }}
@@ -166,18 +197,17 @@ onMounted(load)
             </el-table-column>
             <el-table-column prop="failure_reason" label="失败原因" min-width="160" />
             <el-table-column prop="request_ip" label="IP" width="130" />
-            <el-table-column label="时间" width="160">
+            <el-table-column prop="created_at" label="时间" width="160" sortable="custom">
               <template #default="{ row }">
                 {{ String(row.created_at).slice(0, 19).replace('T', ' ') }}
               </template>
             </el-table-column>
           </el-table>
-          <el-pagination
-            v-model:current-page="page"
-            v-model:page-size="pageSize"
+          <TablePager
+            v-model:page="page"
             :total="loginTotal"
-            layout="total, prev, pager, next"
-            @current-change="load"
+            @update:page="load"
+            @update:page-size="load"
           />
         </el-tab-pane>
       </el-tabs>

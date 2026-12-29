@@ -87,7 +87,8 @@ describe('Phase 151 §一/§二：宽表 → 学年分组卡片', () => {
       expect(list).not.toContain('<el-table')
       expect(list).not.toContain('label="操作"')
       expect(list).not.toContain('@row-click')
-      expect(renderArea(raw)).toContain('<el-pagination')
+      // Phase 343：分页器统一成 `TablePager`（全站一份，见 phase343PagerUnification.spec.ts）
+      expect(renderArea(raw)).toContain('<TablePager')
     }
   })
 

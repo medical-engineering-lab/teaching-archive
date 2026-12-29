@@ -131,6 +131,11 @@ export interface ArchiveEntry {
    * Phase 74 §3.3：该材料**未软删**的附件数（材料列表展开行显示；一次分组计数下发，无 N+1）。
    */
   attachment_count: number
+  /**
+   * 2026-12-23：材料用途标记。`'evidence'` = 表29「佐证材料」行（只收 zip/rar/7z 压缩包，
+   * 上传入口与下载按钮按它切换策略）；其余行恒为 `null`。
+   */
+  entry_purpose?: 'evidence' | null
   /** Phase 72：只读原因（后端下发，前端只渲染不推断）。None = 可编辑。 */
   readonly_reason: string | null
 }
@@ -423,6 +428,11 @@ export interface DeleteArchiveEntryResult {
    * 前端据此提示「关联维护配置已转至〈材料名〉」（B 档：告知，不二次确认）。
    */
   transferred_to?: { item_id: number; title: string | null } | null
+  /**
+   * 2026-12-22：仅附件型档案只剩一份文件材料时，删除 = **清空已上传文件**（材料行保留）。
+   * 后端返回 `cleared: true`，前端据此提示「已清空该材料的上传内容」而不是「已删除材料」。
+   */
+  cleared?: boolean
 }
 
 /**
@@ -681,9 +691,13 @@ export async function fetchMaterialFile(entryId: number, inline = false): Promis
  */
 export async function previewMaterialPdf(entryId: number): Promise<Blob> {
   try {
+    // Phase 249：**单独放宽超时**（与 `fetchFormPdfBlob` / `fetchRevisionPdfBlob` 对齐）。
+    // 首次预览要等后端把 docx/xlsx 转成 PDF，旧值走全局 20s —— 20 秒一到前端先断开，
+    // 用户看到「无法在线预览 / timeout of 20000ms exceeded」，而转换其实还在跑。
     const response = await http.get(`/archive-entries/${entryId}/material-preview`, {
       responseType: 'blob',
       silent: true,
+      timeout: 120_000,
     })
     return response.data as Blob
   } catch (err) {

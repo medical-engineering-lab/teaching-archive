@@ -14,21 +14,35 @@ import {
   fetchFormDetail,
   fetchFormEmptyPdf,
   listForms,
+  purgeForm,
+  replaceFormFields,
   updateForm,
   type FormDef,
   type FormDetail,
   type FormFieldDef,
 } from '@/api/forms'
-import { fetchCategoryTree, type CategoryNode, type EntryMode, downloadCategoryTemplate } from '@/api/business'
+import {
+  fetchCategoryTree,
+  updateCategory,
+  deleteCategory,
+  type CategoryNode,
+  type EntryMode,
+  downloadCategoryTemplate,
+} from '@/api/business'
 import { saveBlob } from '@/utils/download'
 import { natCompare, themeNoOf } from '@/utils/naturalSort'
+import { clampPage, slicePage } from '@/utils/tablePager'
 import { useAuthStore } from '@/stores/auth'
 import AcademicYearsView from '@/views/AcademicYearsView.vue'
 import RolesView from '@/views/RolesView.vue'
 import ReviewGrantsView from '@/views/ReviewGrantsView.vue'
 import { notifyError } from '@/utils/notify'
+import { setCategoryStatus } from '@/api/admin'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import TablePager from '@/components/TablePager.vue'
 import FormRenderer from '@/components/FormRenderer.vue'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { orderFromElement, type SortChangeEvent } from '@/composables/useTableSort'
 
 const authStore = useAuthStore()
 const route = useRoute()
@@ -40,6 +54,11 @@ const canYears = computed(() => authStore.hasPermission('form:view'))
  * 2026-11-18「表格配置」：表目录行的增删改权限（`form:manage`）。
  * 只有学院管理员与超管有；教研室管理员仍只有 `form:view`，看到的是同一张表但改不了。
  */
+/** 删条目看 `archive_category:delete`（院系管理员也有）。 */
+const canUpdateCategory = computed(() => authStore.hasPermission('archive_category:update'))
+
+const canDeleteCategory = computed(() => authStore.hasPermission('archive_category:delete'))
+
 const canManageForms = computed(() => authStore.hasPermission('form:manage'))
 
 const FORM_TYPE_LABELS: Record<string, string> = {
@@ -89,15 +108,17 @@ const showInactive = ref(false)
  * Phase 42：本地过滤 —— 支持 **主题编号 `S1`**、**表格编号 `S1-1`**、表名、旧 `form_no`。
  * （后端关键词只覆盖表号/表名，`display_no` 是新生成的，必须在前端一起匹配。）
  */
+function formMatchesKeyword(form: FormDef, kw: string): boolean {
+  return [form.display_no ?? '', form.theme_code ?? '', form.form_no, form.name]
+    .join(' ')
+    .toLowerCase()
+    .includes(kw)
+}
+
 const filteredForms = computed<FormDef[]>(() => {
   const kw = keyword.value.trim().toLowerCase()
   if (!kw) return forms.value
-  return forms.value.filter((form) =>
-    [form.display_no ?? '', form.theme_code ?? '', form.form_no, form.name]
-      .join(' ')
-      .toLowerCase()
-      .includes(kw),
-  )
+  return forms.value.filter((form) => formMatchesKeyword(form, kw))
 })
 
 /**
@@ -123,8 +144,10 @@ function topicLabelOf(form: FormDef): string {
  */
 const leafCategories = ref<CategoryNode[]>([])
 
-async function loadLeafCategories(): Promise<void> {
-  if (leafCategories.value.length > 0) return
+async function loadLeafCategories(force = false): Promise<void> {
+  // Phase 291：`force=true` 用于"刚把条目从文件上传改成填表"之后——栏目树是缓存的，
+  // 不强制重拉的话组里那张新表会被 `entryMode === 'UPLOAD'` 的分支跳过，看着像没建成。
+  if (!force && leafCategories.value.length > 0) return
   try {
     const tree = await fetchCategoryTree()
     const flatten = (nodes: CategoryNode[]): CategoryNode[] => {
@@ -198,11 +221,15 @@ const formGroups = computed(() => {
       entryMode: EntryMode | null
       needsEvidence: boolean
       hasTemplate: boolean
+      /** Phase 293：栏目自身启停（停用 = 不再出现在目录/学年任务，档案还在） */
+      status: number
     }
   >()
 
-  // 先预填全部叶栏目（保证 81 条都出现，哪怕 0 张表）
+  // 先预填全部叶栏目（保证每条都出现，哪怕 0 张表）
+  // Phase 293：**停用的条目默认不列**（与停用的表同一开关「含已停用」）
   for (const cat of leafCategories.value) {
+    if (!showInactive.value && Number(cat.status ?? 1) === 0) continue
     groups.set(cat.code, {
       code: cat.code,
       title: `${cat.code} ${cat.name}`,
@@ -212,11 +239,32 @@ const formGroups = computed(() => {
       entryMode: cat.entry_mode ?? 'FORM',
       needsEvidence: Boolean(cat.needs_evidence),
       hasTemplate: Boolean(cat.has_template),
+      status: Number(cat.status ?? 1),
     })
   }
 
-  // 再把表塞进对应栏目
-  for (const form of filteredForms.value) {
+  // 再把表塞进对应栏目。
+  //
+  // Phase 283（2026-12-03 用户反馈「表格配置里看不到」）：原来搜索只过滤"表"，
+  // 81 个栏目组**照样全列**——搜 `S4-1` 得到 80 个空组 + 1 个有表组，用户根本找不到。
+  // 现在：
+  //   · 搜到**栏目编号/名称**（如 `T23`）→ 这一组挂上它的**全部**表（搜的是栏目，不是表名）；
+  //   · 否则按表命中过滤；搜完只保留"命中的栏目"和"有命中表的栏目"。
+  const kw = keyword.value.trim().toLowerCase()
+  const matchedGroupCodes = new Set<string>()
+  if (kw) {
+    for (const group of groups.values()) {
+      if (
+        group.code.toLowerCase().includes(kw) ||
+        group.title.toLowerCase().includes(kw)
+      ) {
+        matchedGroupCodes.add(group.code)
+      }
+    }
+  }
+
+  const candidates = kw ? forms.value : filteredForms.value
+  for (const form of candidates) {
     const catId = form.category_id
     const cat = leafCategories.value.find((c) => c.id === catId)
     if (cat) {
@@ -225,6 +273,8 @@ const formGroups = computed(() => {
       // 用户裁定「文件上传 = 老师传 word」，条目下面还挂一张表（历史演示表）会让人以为类型错了；
       // 这类条目只留 word 模板入口。表本身在库里保留（多为停用的历史演示表），不删数据。
       if (group.entryMode === 'UPLOAD') continue
+      // 有关键词时：栏目整体命中 → 全挂；否则只挂命中的表
+      if (kw && !matchedGroupCodes.has(cat.code) && !formMatchesKeyword(form, kw)) continue
       group.forms.push(form)
     } else {
       // 无 category_id 的表（测试数据 / 未配置）落到「未归类」
@@ -238,18 +288,23 @@ const formGroups = computed(() => {
           entryMode: null,
           needsEvidence: false,
           hasTemplate: false,
+          status: 1,
         }
         groups.set('__unclassified__', un)
       }
-      un.forms.push(form)
+      if (kw && !formMatchesKeyword(form, kw)) continue
+      un!.forms.push(form)
     }
   }
 
-  return [...groups.values()].sort((a, b) => {
+  const sorted = [...groups.values()].sort((a, b) => {
     if (a.code === '__unclassified__') return 1
     if (b.code === '__unclassified__') return -1
     return natCompare(a.code, b.code)
   })
+  if (!kw) return sorted
+  // 搜索时只留"命中栏目"与"有命中表的栏目"，避免 80 个空组把结果埋掉
+  return sorted.filter((group) => group.forms.length > 0 || matchedGroupCodes.has(group.code))
 })
 
 /**
@@ -259,6 +314,71 @@ const formGroups = computed(() => {
  * 空栏目占位但不展开，不然一进来就是 81 个折叠区的长列表，找不到重点。
  * 搜索命中时展开所有命中的栏目；「展开全部」按钮仍然能一把拉开 81 个。
  */
+/**
+ * 栏目组分页（Phase 289，2026-12-03 用户口径「做分页每页默认显示10条」）。
+ *
+ * 81 个档案条目 = 81 个折叠区，一屏滚不到头。这里按**栏目组**分页，默认 **10 组/页**
+ * （全站表格口径是 20，所以走 `TablePager` 的受控模式，不污染别处的「N 条/页」记忆）。
+ */
+/**
+ * Phase 299（2026-12-03 用户口径）：条目的「编辑 / 停用 / 删除」从每组标题移到**工具栏**，
+ * 作用对象由组标题上的**单选框**决定（一次只能选一条）。
+ */
+const selectedGroupCode = ref('')
+
+const selectedGroup = computed(() => {
+  if (!selectedGroupCode.value) return null
+  return formGroups.value.find((group) => group.code === selectedGroupCode.value) ?? null
+})
+
+function selectGroup(code: string): void {
+  // 再点一次取消选择（单选框的常规手感）
+  selectedGroupCode.value = selectedGroupCode.value === code ? '' : code
+}
+
+const groupPage = ref(1)
+const groupPageSize = ref(10)
+const GROUP_PAGE_SIZES = [10, 20, 50] as const
+
+const pagedGroups = computed(() =>
+  slicePage(formGroups.value, groupPage.value, groupPageSize.value),
+)
+
+/** Phase 348：分组内表格列头排序（每个分组各自全量排序，不受其它分组影响）。 */
+const formSortProp = ref<string | null>(null)
+const formSortOrder = ref<'asc' | 'desc'>('asc')
+function onFormSortChange({ prop, order }: SortChangeEvent): void {
+  const normalized = orderFromElement(order)
+  formSortProp.value = normalized ? prop : null
+  if (normalized) formSortOrder.value = normalized
+}
+function sortedFormsOf(group: { forms: FormDef[] }): FormDef[] {
+  if (!formSortProp.value) return group.forms
+  const key = formSortProp.value
+  const dir = formSortOrder.value === 'asc' ? 1 : -1
+  const get = (row: FormDef): unknown => {
+    if (key === 'display_no') return row.display_no
+    if (key === 'name') return row.name
+    if (key === 'form_type') return formTypeLabel(row.form_type)
+    if (key === 'topic') return topicLabelOf(row)
+    return (row as unknown as Record<string, unknown>)[key]
+  }
+  return [...group.forms].sort((a, b) => {
+    const av = get(a)
+    const bv = get(b)
+    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir
+    return String(av ?? '').localeCompare(String(bv ?? ''), 'zh-Hans-CN', { numeric: true }) * dir
+  })
+}
+
+// 换关键词 / 收起已停用 / 组数变化 → 页码夹回范围内
+watch(
+  () => [formGroups.value.length, keyword.value, showInactive.value],
+  () => {
+    groupPage.value = clampPage(groupPage.value, formGroups.value.length, groupPageSize.value)
+  },
+)
+
 const expandedGroups = ref<string[]>([])
 
 watch(
@@ -278,8 +398,17 @@ watch(
   { immediate: true },
 )
 
-function toggleAllGroups(expand: boolean): void {
-  expandedGroups.value = expand ? formGroups.value.map((g) => g.code) : []
+
+/**
+ * 空条目的提示文案（Phase 336）：
+ * 文件上传类**有模板**才说"下载 word 模板"，没有模板（如新建的 T34）就直说"直接上传文档"，
+ * 否则页面上写着"下载模板"、按钮却不存在。
+ */
+function groupEmptyHint(group: { entryMode: string | null; hasTemplate: boolean }): string {
+  if (group.entryMode !== 'UPLOAD') return '暂无表格'
+  return group.hasTemplate
+    ? '该条目按「文件上传」维护：下载 word 模板 → 老师填写 → 上传归档'
+    : '该条目按「文件上传」维护：老师直接上传文档即可'
 }
 
 async function loadForms(): Promise<void> {
@@ -309,6 +438,9 @@ async function loadForms(): Promise<void> {
 const previewVisible = ref(false)
 const previewLoading = ref(false)
 const previewDetail = ref<FormDetail | null>(null)
+const { page: previewFieldPage, pageRows: previewFieldPageRows } = usePagedRows(
+  () => previewDetail.value?.fields ?? [],
+)
 const previewForm = ref<FormDef | null>(null)
 const previewPdfUrl = ref('')
 const previewPdfError = ref('')
@@ -424,6 +556,10 @@ const formDialog = reactive({
   display_no: '',
   name: '',
   form_type: 'repeating',
+  /** Phase 291：这次建的表挂到哪个条目（0 = 未归类） */
+  categoryId: 0,
+  /** 该条目原来是「文件上传」→ 建完表要顺手改成「填表」 */
+  upgradeCategoryFromUpload: false,
 })
 
 function openCreateForm(): void {
@@ -432,7 +568,24 @@ function openCreateForm(): void {
   formDialog.display_no = ''
   formDialog.name = ''
   formDialog.form_type = 'repeating'
+  formDialog.categoryId = 0
+  formDialog.upgradeCategoryFromUpload = false
   formDialogVisible.value = true
+}
+
+/**
+ * Phase 291（2026-12-03 用户口径「表格51这种怎么增删改查？」）：
+ * 「文件上传」类条目原来**没有建表入口** —— 组标题上只有「下载 word 模板」。
+ * 这里给每个条目加「+ 新增表格」：建表时挂到该栏目，并把填报类型从 UPLOAD 改成 FORM
+ * （不改的话那张表不会被渲染，用户会以为没建成）。
+ */
+function openCreateFormFor(group: { catId: number | null; code: string; title: string; entryMode: string | null }): void {
+  openCreateForm()
+  formDialog.categoryId = group.catId ?? 0
+  formDialog.upgradeCategoryFromUpload = group.entryMode === 'UPLOAD'
+  // 表号预填「条目编号-1」：T51 → T51-1（纯数字/带字母都能被后端解析）
+  formDialog.display_no = group.code ? `${group.code}-1` : ''
+  formDialog.name = ''
 }
 
 function openEditForm(row: FormDef): void {
@@ -444,7 +597,41 @@ function openEditForm(row: FormDef): void {
   formDialogVisible.value = true
 }
 
+/**
+ * 把「表号 + 表名」粘错的常见情形就地拆开（Phase 281 / 288）。
+ *
+ * 两种粘贴习惯都会出现：
+ * - 整串粘进**表号**：`S2-3 师资队伍` → 表号 S2-3、表名 师资队伍；
+ * - 整串粘进**表名**：`14-3 青年教师岗位培训情况` → 表号 14-3、表名 青年教师岗位培训情况
+ *   （用户 2026-12-03 就这么填的：表号停在上一张的 `14-2`，表名里塞了 `14-3 …`，一存就撞号）。
+ */
+function normalizeFormNoAndName(): void {
+  const noPattern = /^([A-Za-z]*\d+(?:-\d+)?)\s+(\S.*)$/
+  const displayNo = formDialog.display_no.trim()
+  const name = formDialog.name.trim()
+
+  const inName = name.match(noPattern)
+  if (inName && (!displayNo || displayNo === inName[1])) {
+    formDialog.display_no = inName[1]
+    formDialog.name = inName[2].trim()
+  }
+
+  const inNo = formDialog.display_no.trim().match(noPattern)
+  if (inNo) {
+    formDialog.display_no = inNo[1]
+    if (!formDialog.name.trim()) formDialog.name = inNo[2].trim()
+  }
+
+  // 表名开头重复了一遍表号（`14-3 14-3 xxx` 之类）→ 去掉前缀
+  const finalNo = formDialog.display_no.trim()
+  const finalName = formDialog.name.trim()
+  if (finalNo && finalName.startsWith(finalNo)) {
+    formDialog.name = finalName.slice(finalNo.length).trim()
+  }
+}
+
 async function saveFormDialog(): Promise<void> {
+  normalizeFormNoAndName()
   const displayNo = formDialog.display_no.trim()
   const name = formDialog.name.trim()
   if (!displayNo || !name) {
@@ -454,7 +641,19 @@ async function saveFormDialog(): Promise<void> {
   formDialogSaving.value = true
   try {
     if (formDialogMode.value === 'create') {
-      await createForm({ display_no: displayNo, name, form_type: formDialog.form_type })
+      const created = await createForm({
+        display_no: displayNo,
+        name,
+        form_type: formDialog.form_type,
+        category_id: formDialog.categoryId || undefined,
+      })
+      if (formDialog.upgradeCategoryFromUpload && formDialog.categoryId) {
+        // 建完表但这个条目还是「文件上传」→ 表不会被渲染，顺手切成填表
+        await updateCategory(formDialog.categoryId, { entry_mode: 'FORM' })
+        ElMessage.info('已把该条目的填报类型改为「填表」')
+        await loadLeafCategories(true)
+      }
+      void created
       ElMessage.success('表格已新增')
     } else {
       await updateForm(formDialog.id, {
@@ -474,6 +673,244 @@ async function saveFormDialog(): Promise<void> {
 }
 
 /** 停用（软删）：先确认再做 —— 停用后目录里看不到，但历史档案不受影响。 */
+/**
+ * 物理删除（Phase 290）：和「停用」的区别 —— 停用只是从目录里收起来，历史档案照旧可读；
+ * 删除是真删（表 + 版本 + 字段）。被引用过就删不掉，后端会回 409。
+ */
+/**
+ * 删除整个「档案条目」（Phase 292，2026-12-03 用户反馈「没找到删除」）。
+ *
+ * 之前只有「表格行」能删，条目本身（尤其文件上传类、或不再用的 T30/T51）在界面上删不掉。
+ * 后端 `DELETE /archive-categories/{id}` 是软删，且**被档案/任务/子栏目引用时直接 409**。
+ */
+/** 停用 / 启用条目（Phase 293）：停用后条目不再出现在目录与学年任务，**档案一条不动**。 */
+async function onToggleGroupStatus(group: { catId: number | null; title: string; status: number }): Promise<void> {
+  if (!group.catId) return
+  const nextStatus = group.status === 1 ? 0 : 1
+  try {
+    await ElMessageBox.confirm(
+      nextStatus === 0
+        ? `停用档案条目「${group.title}」？停用后它不再出现在表格配置与学年任务里，「已有档案与材料不受影响」，随时可以启用回来。`
+        : `启用档案条目「${group.title}」？`,
+      nextStatus === 0 ? '停用条目' : '启用条目',
+      { type: 'warning', confirmButtonText: nextStatus === 0 ? '停用' : '启用', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await setCategoryStatus(group.catId, nextStatus)
+    ElMessage.success(nextStatus === 0 ? '条目已停用' : '条目已启用')
+    await loadLeafCategories(true)
+    await loadForms()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '操作失败')
+  }
+}
+
+/* ---------------------------------------------------------------- 条目（名称 / 填报类型） */
+
+/**
+ * Phase 295（2026-12-03 用户口径「现在需要修改表格类型和名称」）：
+ * 之前条目只能停用/删除，改不了**名称**与**填报类型**（填表 / 文件上传）。
+ * 现在组标题「编辑条目」→ 改完立刻生效（填报类型会决定这个条目在学年任务里铺的是表还是上传口）。
+ */
+const groupDialogVisible = ref(false)
+const groupDialogSaving = ref(false)
+const groupDialog = reactive({
+  catId: 0,
+  code: '',
+  name: '',
+  entryMode: 'FORM' as EntryMode,
+  forms: 0,
+})
+
+function openEditGroup(group: { catId: number | null; code: string; title: string; entryMode: EntryMode | null; forms: { length: number } }): void {
+  if (!group.catId) return
+  groupDialog.catId = group.catId
+  groupDialog.code = group.code
+  groupDialog.name = group.title.replace(/^[A-Za-z0-9-]+\s*/, '').trim()
+  groupDialog.entryMode = (group.entryMode ?? 'FORM') as EntryMode
+  groupDialog.forms = group.forms.length
+  groupDialogVisible.value = true
+}
+
+async function saveEditGroup(): Promise<void> {
+  if (!groupDialog.name.trim()) {
+    ElMessage.warning('条目名称不能为空')
+    return
+  }
+  if (groupDialog.entryMode === 'FORM' && groupDialog.forms === 0) {
+    ElMessage.warning('改成「填表」前请先给这个条目建一张表（组标题的「+ 新增表格」）')
+    return
+  }
+  groupDialogSaving.value = true
+  try {
+    await updateCategory(groupDialog.catId, {
+      name: groupDialog.name.trim(),
+      entry_mode: groupDialog.entryMode,
+    })
+    ElMessage.success('条目已更新')
+    groupDialogVisible.value = false
+    await loadLeafCategories(true)
+    await loadForms()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '保存失败')
+  } finally {
+    groupDialogSaving.value = false
+  }
+}
+
+async function onDeleteGroup(group: { catId: number | null; code: string; title: string; forms: { length: number } }): Promise<void> {
+  if (!group.catId) return
+  try {
+    await ElMessageBox.confirm(
+      `删除档案条目「${group.title}」？删除后该条目不再出现在表格配置与学年任务里，` +
+        '已有档案与材料不受影响。',
+      '删除条目',
+      { type: 'warning', confirmButtonText: '删除', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    await deleteCategory(group.catId)
+    ElMessage.success('条目已删除')
+    selectedGroupCode.value = '' // 选中的那条没了，清掉选择
+    await loadLeafCategories(true)
+    await loadForms()
+  } catch (err) {
+    // Phase 293（用户截图里那条红提示）：被档案/任务引用的条目后端会 409。
+    // 「不想再用」应当**停用**（档案一条不动），而不是硬删数据。
+    const message = err instanceof Error ? err.message : '删除失败'
+    if (message.includes('引用')) {
+      try {
+        await ElMessageBox.confirm(
+          `${message}。要在保留档案的前提下把它从目录里收起来吗？` +
+            '停用后不再出现在表格配置与学年任务，随时可以启用回来。',
+          '改为停用',
+          { type: 'info', confirmButtonText: '停用条目', cancelButtonText: '取消' },
+        )
+      } catch {
+        return
+      }
+      try {
+        await setCategoryStatus(group.catId, 0)
+        ElMessage.success('条目已停用（档案保留）')
+        await loadLeafCategories(true)
+        await loadForms()
+      } catch (e) {
+        notifyError(e instanceof Error ? e.message : '停用失败')
+      }
+      return
+    }
+    notifyError(message)
+  }
+}
+
+/* ---------------------------------------------------------------- 字段（表结构） */
+
+/**
+ * Phase 294（2026-12-03 用户口径「如何修改表格，如表39」）：
+ * 之前这里只能改**表号 / 表名 / 类型**，改不了"表格里有哪些列"。现在补上：
+ * 行内「字段」→ 逐列改名称/类型/必填、增删列 → 保存。
+ * ⚠️ 保存不是就地改，后端会**生成新版本**（`version_no+1`），旧数据完全不受影响。
+ */
+const fieldsDialogVisible = ref(false)
+const fieldsSaving = ref(false)
+const fieldsTarget = ref<FormDef | null>(null)
+const fieldRows = ref<{ key: string; label: string; field_type: string; required: boolean }[]>([])
+const { page: fieldRowsPage, pageRows: fieldPageRows } = usePagedRows(fieldRows)
+
+const FIELD_TYPE_OPTIONS = [
+  { value: 'text', label: '单行文本' },
+  { value: 'textarea', label: '多行文本' },
+  { value: 'number', label: '数字' },
+  { value: 'date', label: '日期' },
+  { value: 'select', label: '下拉选择' },
+  { value: 'attachment', label: '附件' },
+  { value: 'table', label: '明细表' },
+] as const
+
+async function openFieldsDialog(row: FormDef): Promise<void> {
+  fieldsTarget.value = row
+  fieldRows.value = []
+  fieldsDialogVisible.value = true
+  try {
+    const detail = await fetchFormDetail(row.id)
+    fieldRows.value = (detail.fields ?? []).map((field) => ({
+      key: field.key,
+      label: field.label,
+      field_type: field.field_type,
+      required: Boolean(field.required),
+    }))
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '字段加载失败')
+  }
+}
+
+function addFieldRow(): void {
+  fieldRows.value.push({ key: '', label: '', field_type: 'text', required: false })
+}
+
+function removeFieldRow(index: number): void {
+  fieldRows.value.splice(index, 1)
+}
+
+async function saveFieldsDialog(): Promise<void> {
+  if (!fieldsTarget.value) return
+  const rows = fieldRows.value.filter((row) => row.label.trim())
+  if (!rows.length) {
+    ElMessage.warning('至少要有一列（列名不能为空）')
+    return
+  }
+  fieldsSaving.value = true
+  try {
+    const detail = await replaceFormFields(
+      fieldsTarget.value.id,
+      rows.map((row) => ({
+        key: row.key || undefined,
+        label: row.label.trim(),
+        field_type: row.field_type,
+        required: row.required,
+      })),
+    )
+    ElMessage.success(`字段已保存，生成新版本 v${detail.version?.version_no ?? ''}`)
+    fieldsDialogVisible.value = false
+    await loadForms()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '保存字段失败')
+  } finally {
+    fieldsSaving.value = false
+  }
+}
+
+async function onPurge(row: FormDef): Promise<void> {
+  const label = `${row.display_no ?? row.form_no} ${row.name}`
+  try {
+    await ElMessageBox.confirm(
+      `永久删除表格「${label}」？表、全部版本与字段都会被删掉，「不可恢复」。` +
+        '如果这张表已经被档案用过，系统会拒绝并提示改用「停用」。',
+      '删除表格',
+      {
+        type: 'error',
+        confirmButtonText: '永久删除',
+        cancelButtonText: '取消',
+        confirmButtonClass: 'el-button--danger',
+      },
+    )
+  } catch {
+    return
+  }
+  try {
+    await purgeForm(row.id)
+    ElMessage.success('表格已删除')
+    await loadForms()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
 async function onDeactivate(row: FormDef): Promise<void> {
   try {
     await ElMessageBox.confirm(
@@ -537,8 +974,34 @@ onMounted(() => {
               @keyup.enter="loadForms"
             />
             <el-button type="primary" @click="loadForms">查询</el-button>
-            <el-button plain size="small" @click="toggleAllGroups(true)">展开全部</el-button>
-            <el-button plain size="small" @click="toggleAllGroups(false)">收起全部</el-button>
+            <!-- Phase 299（用户口径）：条目的编辑/停用/删除搬到工具栏，作用在"单选框选中的那一条"上 -->
+            <template v-if="canUpdateCategory">
+              <el-button
+                size="small"
+                plain
+                :disabled="!selectedGroup"
+                @click="selectedGroup && openEditGroup(selectedGroup)"
+              >
+                编辑条目
+              </el-button>
+              <el-button
+                size="small"
+                plain
+                :disabled="!selectedGroup"
+                @click="selectedGroup && onToggleGroupStatus(selectedGroup)"
+              >
+                {{ selectedGroup?.status === 0 ? '启用条目' : '停用条目' }}
+              </el-button>
+              <el-button
+                size="small"
+                plain
+                type="danger"
+                :disabled="!selectedGroup || !canDeleteCategory"
+                @click="selectedGroup && onDeleteGroup(selectedGroup)"
+              >
+                删除条目
+              </el-button>
+            </template>
             <el-checkbox
               v-if="canManageForms"
               v-model="showInactive"
@@ -550,17 +1013,26 @@ onMounted(() => {
             <el-button v-if="canManageForms" type="primary" plain @click="openCreateForm">
               新增表格
             </el-button>
-            <span class="hint">
-              共 {{ forms.length }} 张表 / {{ formGroups.length }} 个档案条目（一个条目一个折叠区）
-            </span>
           </div>
           <!--
             2026-11-18：**一个叶栏目一个折叠区**（T01 发展史 ▼ → 该栏目的表 …），
             81 个档案条目全部列出，没有表格的也占位（「暂无表格」），一目了然。
           -->
           <el-collapse v-model="expandedGroups" class="form-collapse">
-            <el-collapse-item v-for="group in formGroups" :key="group.code" :name="group.code">
+            <el-collapse-item v-for="group in pagedGroups" :key="group.code" :name="group.code">
               <template #title>
+                <!-- Phase 299：先选条目，再在工具栏上编辑/停用/删除 -->
+                <el-radio
+                  v-if="canUpdateCategory && group.catId"
+                  :model-value="selectedGroupCode"
+                  :value="group.code"
+                  class="group-select"
+                  size="small"
+                  @click.stop
+                  @change="selectGroup(group.code)"
+                >
+                  <span />
+                </el-radio>
                 <span class="form-group-title">
                   {{ group.title
                   }}<template v-if="group.entryMode !== 'UPLOAD'">
@@ -579,6 +1051,9 @@ onMounted(() => {
                   class="entry-mode-tag"
                 >
                   {{ ENTRY_MODE_LABELS[group.entryMode] }}
+                </el-tag>
+                <el-tag v-if="group.status === 0" size="small" type="info" effect="plain" class="entry-mode-tag">
+                  已停用
                 </el-tag>
                 <el-tag
                   v-if="group.needsEvidence"
@@ -606,17 +1081,29 @@ onMounted(() => {
                 >
                   下载 word 模板
                 </el-button>
+                <!-- Phase 291：每个条目都能直接建表（文件上传类也能，建完自动改成「填表」） -->
+                <el-button
+                  v-if="canManageForms && group.catId"
+                  link
+                  type="primary"
+                  size="small"
+                  class="entry-mode-tag"
+                  @click.stop="openCreateFormFor(group)"
+                >
+                  + 新增表格
+                </el-button>
               </template>
               <el-table
                 v-if="group.forms.length"
                 v-loading="loading"
-                :data="group.forms"
+                :data="sortedFormsOf(group)"
                 size="small"
                 border
+                @sort-change="onFormSortChange"
               >
                 <!-- 主编号是后端给的 display_no（S1-1）；旧 form_no 只作内部兼容 -->
-                <el-table-column prop="display_no" label="表号" width="110" />
-                <el-table-column label="表名" min-width="240" show-overflow-tooltip>
+                <el-table-column prop="display_no" label="表号" width="110" sortable="custom" />
+                <el-table-column prop="name" label="表名" width="300" show-overflow-tooltip sortable="custom">
                   <template #default="{ row }">
                     <span>{{ row.name }}</span>
                     <el-tag
@@ -631,17 +1118,21 @@ onMounted(() => {
                   </template>
                 </el-table-column>
                 <!-- 2026-11-19：主题列 —— 由栏目顶层分类自动带出，不再逐表勾选 -->
-                <el-table-column label="主题" width="160">
+                <el-table-column prop="topic" label="主题" width="160" sortable="custom">
                   <template #default="{ row }">{{ topicLabelOf(row) }}</template>
                 </el-table-column>
-                <el-table-column label="类型" width="140">
+                <el-table-column prop="form_type" label="类型" width="140" sortable="custom">
                   <template #default="{ row }">{{ formTypeLabel(row.form_type) }}</template>
                 </el-table-column>
-                <el-table-column label="操作" :width="canManageForms ? 190 : 110" fixed="right">
+                <!-- Phase 300（用户口径）：表名列收窄到 300，剩余宽度交给这列吸收，别让表格中途断掉 -->
+                <el-table-column min-width="1" />
+                <el-table-column label="操作" :width="canManageForms ? 246 : 120" fixed="right">
                   <template #default="{ row }">
                     <el-button link type="primary" @click="openPreview(row)">预览</el-button>
                     <template v-if="canManageForms">
                       <el-button link type="primary" @click="openEditForm(row)">编辑</el-button>
+                      <!-- Phase 294：改表结构（列）；保存会生成一个新版本 -->
+                      <el-button link type="primary" @click="openFieldsDialog(row)">字段</el-button>
                       <el-button
                         v-if="row.status === 1"
                         link
@@ -653,6 +1144,8 @@ onMounted(() => {
                       <el-button v-else link type="primary" @click="onActivate(row)">
                         启用
                       </el-button>
+                      <!-- Phase 290：真删（仅未被引用的表）；被引用时后端 409，提示改用「停用」 -->
+                      <el-button link type="danger" @click="onPurge(row)">删除</el-button>
                     </template>
                   </template>
                 </el-table-column>
@@ -660,11 +1153,7 @@ onMounted(() => {
               <!-- 2026-11-18：叶栏目没有表格时也占位，让用户知道这条档案条目存在 -->
               <el-empty
                 v-else
-                :description="
-                  group.entryMode === 'UPLOAD'
-                    ? '该条目按「文件上传」维护：下载 word 模板 → 老师填写 → 上传归档'
-                    : '暂无表格'
-                "
+                :description="groupEmptyHint(group)"
                 :image-size="40"
                 style="padding: 8px 0"
               >
@@ -680,6 +1169,14 @@ onMounted(() => {
               </el-empty>
             </el-collapse-item>
           </el-collapse>
+          <TablePager
+            :page="groupPage"
+            :total="formGroups.length"
+            :page-size="groupPageSize"
+            :options="GROUP_PAGE_SIZES"
+            @update:page="groupPage = $event"
+            @update:page-size="groupPageSize = $event"
+          />
           <el-empty v-if="!formGroups.length" description="没有匹配的表格" :image-size="60" />
 
           <el-dialog
@@ -719,7 +1216,7 @@ onMounted(() => {
                 </div>
 
                 <div class="preview-section-title">需要填写的内容</div>
-                <el-table :data="previewDetail.fields" size="small" border max-height="320">
+                <el-table :data="previewFieldPageRows" size="small" border max-height="320">
                   <el-table-column type="index" label="序号" width="64" align="center" />
                   <el-table-column
                     prop="label"
@@ -737,6 +1234,10 @@ onMounted(() => {
                     </template>
                   </el-table-column>
                 </el-table>
+                <TablePager
+                  v-model:page="previewFieldPage"
+                  :total="previewDetail.fields.length"
+                />
                 <el-empty
                   v-if="previewDetail.fields.length === 0"
                   description="该表暂无字段定义"
@@ -793,6 +1294,88 @@ onMounted(() => {
               </el-button>
             </template>
           </AppFormDialog>
+
+          <!-- Phase 295：改条目名称 / 填报类型 -->
+          <AppFormDialog v-model="groupDialogVisible" title="编辑条目" width="520px">
+            <el-form label-width="96px">
+              <el-form-item label="条目编号">
+                <span>{{ groupDialog.code }}</span>
+              </el-form-item>
+              <el-form-item label="条目名称" required>
+                <el-input v-model="groupDialog.name" maxlength="100" show-word-limit />
+              </el-form-item>
+              <el-form-item label="填报类型">
+                <el-radio-group v-model="groupDialog.entryMode">
+                  <el-radio value="FORM">填表</el-radio>
+                  <el-radio value="UPLOAD">文件上传</el-radio>
+                  <el-radio value="AUTO">自动计算</el-radio>
+                </el-radio-group>
+                <p class="hint" style="margin: 4px 0 0">
+                  填表 = 老师在线填；文件上传 = 下载 word 模板填好再传；自动计算 = 由其它表汇总。
+                </p>
+              </el-form-item>
+            </el-form>
+            <template #footer>
+              <el-button @click="groupDialogVisible = false">取消</el-button>
+              <el-button type="primary" :loading="groupDialogSaving" @click="saveEditGroup">
+                保存
+              </el-button>
+            </template>
+          </AppFormDialog>
+
+          <!-- Phase 294：改表结构（列） -->
+          <AppFormDialog
+            v-model="fieldsDialogVisible"
+            :title="`修改字段 · ${fieldsTarget?.display_no ?? ''} ${fieldsTarget?.name ?? ''}`"
+            width="760px"
+          >
+            <el-alert
+              type="info"
+              :closable="false"
+              show-icon
+              class="mb8"
+              title="保存会生成一个新版本：已填写的历史数据不受影响，之后的填报按新结构来。"
+            />
+            <el-table :data="fieldPageRows" size="small" border empty-text="还没有字段，点下面添加">
+              <el-table-column label="列名" min-width="200">
+                <template #default="{ row }">
+                  <el-input v-model="row.label" placeholder="如 姓名 / 日期 / 内容" maxlength="100" />
+                </template>
+              </el-table-column>
+              <el-table-column label="类型" width="150">
+                <template #default="{ row }">
+                  <el-select v-model="row.field_type" style="width: 100%">
+                    <el-option
+                      v-for="option in FIELD_TYPE_OPTIONS"
+                      :key="option.value"
+                      :label="option.label"
+                      :value="option.value"
+                    />
+                  </el-select>
+                </template>
+              </el-table-column>
+              <el-table-column label="必填" width="80" align="center">
+                <template #default="{ row }">
+                  <el-checkbox v-model="row.required" />
+                </template>
+              </el-table-column>
+              <el-table-column label="操作" width="80" align="center">
+                <template #default="{ row }">
+                  <el-button link type="danger" @click="removeFieldRow(fieldRows.indexOf(row))">
+                    删除
+                  </el-button>
+                </template>
+              </el-table-column>
+            </el-table>
+            <TablePager v-model:page="fieldRowsPage" :total="fieldRows.length" />
+            <el-button class="mt8" plain @click="addFieldRow">+ 添加一列</el-button>
+            <template #footer>
+              <el-button @click="fieldsDialogVisible = false">取消</el-button>
+              <el-button type="primary" :loading="fieldsSaving" @click="saveFieldsDialog">
+                保存
+              </el-button>
+            </template>
+          </AppFormDialog>
         </el-tab-pane>
 
         <el-tab-pane v-if="canYears" label="学年与周期" name="years">
@@ -804,6 +1387,13 @@ onMounted(() => {
 </template>
 
 <style scoped>
+/* Phase 299：组标题上的"选中"单选框 */
+.group-select {
+  margin-right: 8px;
+  height: auto;
+}
+
+
 /* 2026-11-19：折叠标题里的「填报类型」标签与提示 */
 .entry-mode-tag {
   margin-left: 8px;

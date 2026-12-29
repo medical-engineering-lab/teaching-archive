@@ -56,12 +56,16 @@ import {
   maintenanceCardStateTag,
   maintenanceStatusLabel,
   maintenanceStatusTag,
+  resolveArchiveStatBucket,
   termWord,
   type TagType,
 } from '@/utils/maintenanceStatus'
 import { notifyError } from '@/utils/notify'
+import { compareArchiveLabel } from '@/utils/archiveOrder'
 import { promptArchiveRevokeReason } from '@/utils/archiveRevoke'
 import { fetchAllPages } from '@/utils/fetchAllPages'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
 import ArchiveDetailDrawer from '@/components/ArchiveDetailDrawer.vue'
 import RoleTag from '@/components/RoleTag.vue'
@@ -97,40 +101,37 @@ const listLoading = ref(false)
  */
 const yearFilter = ref<number | null>(null)
 
-/** 卡片列表：按学年分组 + 前端分页。 */
-const PAGE_SIZE = 10
+/**
+ * Phase 322（2026-12-04 用户口径「区分教研室档案和院系档案，不要混在一起」）：
+ * 院系档案（`department_id == college_id`）与教研室档案在同一个列表里会混得看不清，
+ * 这里给一个"档案类型"筛选，取值由后端按 `archive_scope` 过滤。
+ */
+const scopeFilter = ref<'' | 'college' | 'department'>('')
+
+/**
+ * 卡片列表：按学年分组 + 前端分页。
+ *
+ * Phase 343：分页器统一成 `TablePager`，每页条数读全站共享那份（默认 20，可切 20/50/100）。
+ */
+const { pageSize } = useTablePageSize()
 const page = ref(1)
 const expandedYears = ref<number[]>([])
 
 /**
  * 一行属于哪个状态桶（Phase 239）。
- *
- * 口径**档案级优先、材料级兜底** —— 项目档案提交后档案进 `submitted`，而材料可能
- * 还停在 `draft`，只看材料会把「等审核」显示成「待填报」：
- * - `archived`：档案已归档（`archive_status`）或材料终态（老数据没有 `archive_status`）；
- * - `reviewing`：审核中（档案 `submitted`/`reviewing`，或材料同名状态）；
- * - `cancelled`：作废行，**不计入应报**；
- * - `todo`：其余（草稿 / 待维护）—— 「待填报」。
  */
 type StatBucket = 'todo' | 'reviewing' | 'archived' | 'cancelled'
 
+/**
+ * 状态桶判定 —— Phase 244 起抽到 `utils/maintenanceStatus.resolveArchiveStatBucket`，
+ * 与教师端「我的档案」**共用同一份口径**（两处各写一套，同一份数据在两端数字就会对不上）。
+ */
 function statBucketOf(row: MaintenanceAssignmentRow): StatBucket {
-  const material = String(row.item_status ?? '')
-  const archive = String(row.status ?? '')
-  const archiveState = String(row.archive_status ?? '')
-  if (material === 'cancelled' || archive === 'cancelled') return 'cancelled'
-  if (archiveState === 'archived' || material === 'archived' || archive === 'archived') {
-    return 'archived'
-  }
-  if (
-    archive === 'submitted' ||
-    archive === 'reviewing' ||
-    material === 'submitted' ||
-    material === 'reviewing'
-  ) {
-    return 'reviewing'
-  }
-  return 'todo'
+  return resolveArchiveStatBucket({
+    materialStatus: row.item_status,
+    archiveStatus: row.status,
+    archiveLiveStatus: row.archive_status,
+  })
 }
 
 const yearOptions = computed(() => {
@@ -185,12 +186,26 @@ const statCards = computed<StatCard[]>(() => {
 /** 当前选中的卡；`all` = 应报（含已归档）。 */
 const statFilter = ref<StatCard['key']>('all')
 
-/** 最终可见行 = 候选行按选中的卡过滤 —— 纯前端，不发请求。 */
+/**
+ * 最终可见行 = 候选行按选中的卡过滤 —— 纯前端，不发请求。
+ *
+ * Phase 335：**先排序再分页**。用户反馈列表是 T05→T01 倒序，要求「档案编号升序」。
+ * 排序必须在这里做（`visibleRows`），不能放到 `yearGroups` 里 —— 后者拿的是
+ * `pageRows`（已按页切片），在切片之后排序只会把**当前页**排好，跨页仍是乱的。
+ *
+ * 次序：学年倒序（新的在前，与分组标题一致）→ 同一年内按档案编号升序。
+ * `.filter()` 已返回新数组，这里的 `.sort()` 不会改动 `candidateRows`。
+ */
 const visibleRows = computed(() =>
-  candidateRows.value.filter((row) => {
-    if (statFilter.value === 'all') return statBucketOf(row) !== 'cancelled'
-    return statBucketOf(row) === statFilter.value
-  }),
+  candidateRows.value
+    .filter((row) => {
+      if (statFilter.value === 'all') return statBucketOf(row) !== 'cancelled'
+      return statBucketOf(row) === statFilter.value
+    })
+    .sort((a, b) => {
+      if (a.year !== b.year) return b.year - a.year
+      return compareArchiveLabel(cardName(a), cardName(b))
+    }),
 )
 
 /** 点卡片：切筛选并回到第一页（不刷新数据）。 */
@@ -204,9 +219,7 @@ function selectStat(key: StatCard['key']): void {
   syncExpandedYears()
 }
 
-const pageRows = computed(() =>
-  visibleRows.value.slice((page.value - 1) * PAGE_SIZE, page.value * PAGE_SIZE),
-)
+const pageRows = computed(() => slicePage(visibleRows.value, page.value, pageSize.value))
 
 const yearGroups = computed(() => {
   const map = new Map<number, MaintenanceAssignmentRow[]>()
@@ -315,11 +328,15 @@ async function loadRows(): Promise<void> {
     // Phase 239：`include_archived` **只为这一页开** —— 四张状态卡里有「已归档」，
     // 不下发归档行就永远是 0（Phase 150 的排除口径在其它入口仍然生效）。
     const items = await fetchAllPages((page, pageSize) =>
-      listSelfAssignments({ page, page_size: pageSize, include_archived: true }),
+      listSelfAssignments({
+        page,
+        page_size: pageSize,
+        include_archived: true,
+        archive_scope: scopeFilter.value || undefined,
+      }),
     )
     rows.value = items
-    const maxPage = Math.max(1, Math.ceil(visibleRows.value.length / PAGE_SIZE))
-    if (page.value > maxPage) page.value = maxPage
+    page.value = clampPage(page.value, visibleRows.value.length, pageSize.value)
     syncExpandedYears()
   } catch (err) {
     rows.value = []
@@ -562,6 +579,11 @@ defineExpose({ reload, emitDotState })
         </el-tooltip>
       </h3>
       <div class="list-tools">
+        <el-radio-group v-model="scopeFilter" size="small" class="scope-filter" @change="loadRows">
+          <el-radio-button value="">全部</el-radio-button>
+          <el-radio-button value="college">院系档案</el-radio-button>
+          <el-radio-button value="department">教研室档案</el-radio-button>
+        </el-radio-group>
         <el-select v-model="yearFilter" clearable placeholder="全部学年" class="filter-select">
           <el-option
             v-for="y in yearOptions"
@@ -659,15 +681,7 @@ defineExpose({ reload, emitDotState })
         </p>
       </div>
 
-      <div v-if="visibleRows.length > PAGE_SIZE" class="pager">
-        <el-pagination
-          v-model:current-page="page"
-          layout="prev, pager, next"
-          :page-size="PAGE_SIZE"
-          :total="visibleRows.length"
-          background
-        />
-      </div>
+      <TablePager v-model:page="page" :total="visibleRows.length" />
     </el-card>
 
     <!-- Phase 87 §2.3：本面板不在 ArchivesView 下（挂 TaskCenterView），
@@ -685,6 +699,11 @@ defineExpose({ reload, emitDotState })
 </template>
 
 <style scoped>
+/* Phase 322：档案类型筛选（院系 / 教研室） */
+.scope-filter {
+  margin-right: 8px;
+}
+
 /* Phase 151（2026-10-17 用户裁决）：宽表 → 学年分组卡片；说明收进标题旁的 `?`。 */
 .my-maintenance {
   display: flex;
@@ -842,12 +861,6 @@ defineExpose({ reload, emitDotState })
   text-align: center;
   font-size: 13px;
   color: var(--el-text-color-placeholder);
-}
-
-.pager {
-  display: flex;
-  justify-content: flex-end;
-  margin-top: 16px;
 }
 
 .muted {

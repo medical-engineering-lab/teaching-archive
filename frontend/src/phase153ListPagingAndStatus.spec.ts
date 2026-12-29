@@ -126,7 +126,10 @@ describe('Phase 153 C2：三处列表不再静默截断', () => {
     expect(CONFIG).toContain('page_size: pageSize')
     expect(TEACHER).toContain('listMyMaintenanceItems({ page, page_size: pageSize })')
     // Phase 239：多传了 `include_archived`（「已归档」卡要用），分页参数形态不变
-    expect(PANEL).toContain('listSelfAssignments({ page, page_size: pageSize, include_archived: true })')
+    // Phase 322：调用改多行（多了 archive_scope），断言只钉关键实参
+    expect(PANEL).toContain('listSelfAssignments({')
+    expect(PANEL).toContain('include_archived: true,')
+    expect(PANEL).toContain('archive_scope: scopeFilter.value || undefined,')
   })
 
   it('分发逻辑不变：配置页仍按角色/人员传参，状态筛选已下线', () => {
@@ -147,7 +150,8 @@ describe('Phase 153 C3：finalized 显示「已提交」', () => {
   })
 
   it('教师端显示走统一标签（已提交）', () => {
-    expect(TEACHER).toContain('maintenanceStatusLabel')
+    // Phase 245：状态文案随合并逻辑搬进 `utils/myArchives.ts`（工作台与档案中心共用）
+    expect(source('./utils/myArchives.ts')).toContain('maintenanceStatusLabel')
     expect(TEACHER).not.toContain("'已确认'")
   })
 })

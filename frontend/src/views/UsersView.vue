@@ -35,6 +35,9 @@ import { primaryRoleCode } from '@/utils/roles'
 import RoleTag from '@/components/RoleTag.vue'
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/notify'
+import TablePager from '@/components/TablePager.vue'
+import { useTablePageSize } from '@/utils/tablePager'
+import { useServerTableSort } from '@/composables/useTableSort'
 import AppFormDialog from '@/components/AppFormDialog.vue'
 
 const authStore = useAuthStore()
@@ -57,6 +60,10 @@ const props = withDefaults(
 const rows = ref<UserRow[]>([])
 const total = ref(0)
 const page = ref(1)
+// Phase 343：分页器与每页条数全站统一（`TablePager` + `useTablePageSize`）
+const { pageSize } = useTablePageSize()
+/** Phase 348：人员列表列头排序走服务端白名单（后端 `SORTABLE_USER_COLUMNS`）。 */
+const { sortBy, sortOrder, onSortChange } = useServerTableSort('id', 'asc')
 const loading = ref(false)
 const colleges = ref<OrgNode[]>([])
 const rooms = ref<OrgNode[]>([])
@@ -84,6 +91,28 @@ const canViewRoles = computed(() => authStore.hasPermission('role:view'))
  * 不需要看角色权限矩阵（那是「角色权限」页签的事）。
  */
 const canAssignRole = computed(() => authStore.hasPermission('user:assign_role'))
+
+/**
+ * Phase 308（2026-12-04 用户口径「需要各院系管理员改角色的权限」）：
+ * 分配角色弹窗只列**自己能授予的**角色 —— 内置角色按等级：
+ * 超管 100 > 学院管理员 80 > 教研室管理员 60 > 教师 10，**只能授比自己低的**。
+ * （后端同样按等级校验，这里只是不让人点到必失败的选项。）
+ */
+const ROLE_RANK: Record<string, number> = {
+  SUPER_ADMIN: 100,
+  COLLEGE_ADMIN: 80,
+  DEPARTMENT_ADMIN: 60,
+  TEACHER: 10,
+}
+
+const assignableRoles = computed(() => {
+  if (authStore.profile.isSuper) return roles.value
+  const ownRank = Math.max(
+    0,
+    ...authStore.roles.map((code) => ROLE_RANK[code] ?? 0),
+  )
+  return roles.value.filter((role) => (ROLE_RANK[role.code] ?? 0) < ownRank)
+})
 const isDepartmentScope = computed(() => authStore.dataScope === 'DEPARTMENT')
 const currentCollegeName = computed(
   () => colleges.value.find((item) => item.id === authStore.profile.collegeId)?.name ?? '当前学院',
@@ -151,7 +180,9 @@ async function load(): Promise<void> {
     const result = await fetchUsersPage({
       ...currentQuery(),
       page: page.value,
-      page_size: 20,
+      page_size: pageSize.value,
+      sort_by: sortBy.value,
+      sort_order: sortOrder.value,
     })
     rows.value = result.items
     total.value = result.total
@@ -194,6 +225,11 @@ watch(
     void load()
   },
 )
+
+watch([sortBy, sortOrder], () => {
+  page.value = 1
+  void load()
+})
 
 const editVisible = ref(false)
 const editingId = ref<number | null>(null)
@@ -265,6 +301,9 @@ async function openCreate(): Promise<void> {
 async function openEdit(row: UserRow): Promise<void> {
   editingId.value = row.id
   editingRow.value = row
+  // Phase 284：编辑态也要回填用户名与工号（否则两个输入框是空的，一保存就把账号名清掉）
+  form.username = row.username ?? ''
+  form.employee_no = row.employee_no ?? ''
   form.real_name = row.real_name
   if (row.college_id) {
     rooms.value = await listRooms(row.college_id)
@@ -275,19 +314,20 @@ async function openEdit(row: UserRow): Promise<void> {
 }
 
 async function submit(): Promise<void> {
+  // 用户名 / 工号 / 姓名：新增与编辑都必填（Phase 284：编辑态也能改）
+  if (!form.username.trim()) {
+    ElMessage.warning('请填写用户名')
+    return
+  }
+  if (!form.employee_no.trim()) {
+    ElMessage.warning('请填写工号')
+    return
+  }
+  if (!form.real_name.trim()) {
+    ElMessage.warning('请填写姓名')
+    return
+  }
   if (!editingId.value) {
-    if (!form.username.trim()) {
-      ElMessage.warning('请填写用户名')
-      return
-    }
-    if (!form.employee_no.trim()) {
-      ElMessage.warning('请填写工号')
-      return
-    }
-    if (!form.real_name.trim()) {
-      ElMessage.warning('请填写姓名')
-      return
-    }
     const initialPassword = form.password.trim()
     if (initialPassword && initialPassword.length < passwordMinLength.value) {
       ElMessage.warning(`初始密码长度不能少于 ${passwordMinLength.value} 位`)
@@ -297,6 +337,8 @@ async function submit(): Promise<void> {
   try {
     if (editingId.value) {
       await updateUser(editingId.value, {
+        username: form.username.trim(),
+        employee_no: form.employee_no.trim(),
         real_name: form.real_name,
         college_id: form.college_id,
         // 学院级职责（学院管理员/超管）不写教研室
@@ -680,8 +722,8 @@ defineExpose({ reload: load })
         </el-form-item>
       </el-form>
 
-      <el-table v-loading="loading" :data="rows" border size="small">
-        <el-table-column label="姓名" width="170">
+      <el-table v-loading="loading" :data="rows" border size="small" @sort-change="onSortChange">
+        <el-table-column prop="real_name" label="姓名" width="170" sortable="custom">
           <template #default="{ row }">
             <span class="person-cell">
               {{ row.real_name }}
@@ -689,13 +731,13 @@ defineExpose({ reload: load })
             </span>
           </template>
         </el-table-column>
-        <el-table-column prop="username" label="用户名" width="130" />
-        <el-table-column prop="employee_no" label="工号" width="120" />
+        <el-table-column prop="username" label="用户名" width="130" sortable="custom" />
+        <el-table-column prop="employee_no" label="工号" width="120" sortable="custom" />
         <!-- Phase 179：学院管理员 / 超管专用列（教研与教师端不渲染） -->
         <el-table-column v-if="showOrgColumn" label="所属学院 / 教研室" min-width="220">
           <template #default="{ row }">{{ orgPath(row) }}</template>
         </el-table-column>
-        <el-table-column prop="status" label="状态" width="80">
+        <el-table-column prop="status" label="状态" width="80" sortable="custom">
           <template #default="{ row }">
             <el-tag size="small" :type="row.status === 1 ? 'success' : 'info'">
               {{ row.status === 1 ? '启用' : '停用' }}
@@ -715,23 +757,28 @@ defineExpose({ reload: load })
         </el-table-column>
       </el-table>
 
-      <el-pagination
-        v-model:current-page="page"
+      <!-- Phase 343：服务端分页 —— 翻页 / 换每页条数都要重查 -->
+      <TablePager
+        v-model:page="page"
         :total="total"
-        layout="total, prev, pager, next"
-        @current-change="load"
+        @update:page="load"
+        @update:page-size="load"
       />
     </el-card>
 
     <AppFormDialog v-model="editVisible" :title="editingId ? '编辑人员' : '新增人员'" width="520px">
       <el-form label-width="90px">
-        <el-form-item v-if="!editingId" label="用户名">
+        <!-- Phase 284（用户口径「编辑里需要修改用户名和工号」）：编辑态也能改，两个字段都不再只在新增时出现 -->
+        <el-form-item label="用户名" required>
           <el-input v-model="form.username" />
+          <p v-if="editingId" class="hint">
+            登录名，改完要用「新用户名」登录（只接受字母/数字/下划线，2–50 位）
+          </p>
         </el-form-item>
-        <el-form-item label="姓名">
+        <el-form-item label="姓名" required>
           <el-input v-model="form.real_name" />
         </el-form-item>
-        <el-form-item v-if="!editingId" label="工号">
+        <el-form-item label="工号" required>
           <el-input v-model="form.employee_no" />
         </el-form-item>
         <el-form-item v-if="!editingId" label="初始密码">
@@ -782,7 +829,7 @@ defineExpose({ reload: load })
 
     <AppFormDialog v-model="roleVisible" title="分配角色" width="520px">
       <el-checkbox-group v-model="selectedRoles">
-        <el-checkbox v-for="role in roles" :key="role.id" :value="role.id" :label="role.id">
+        <el-checkbox v-for="role in assignableRoles" :key="role.id" :value="role.id" :label="role.id">
           {{ role.name }}（{{ role.code }}）
         </el-checkbox>
       </el-checkbox-group>

@@ -44,6 +44,15 @@ const props = withDefaults(
     statusText?: string
     /** 状态配色。 */
     statusTag?: RowTagType
+    /**
+     * 状态标签底色（Phase 340）。
+     *
+     * `light`（默认，实心浅色）/ `plain`（白底描边）。「已撤销」传 `plain` ——
+     * 它与「草稿」同为 `info`，只靠颜色分不开，再叠 `statusStruck` 才一眼可辨。
+     */
+    statusEffect?: 'light' | 'plain'
+    /** 状态标签加删除线（已撤销）。 */
+    statusStruck?: boolean
     /** 第二行信息项（每项一个 span，中间由 CSS 补 `·` 分隔）。 */
     metaItems?: string[]
     /** 是否渲染复选框（批量选择）。 */
@@ -61,6 +70,8 @@ const props = withDefaults(
     name: '',
     statusText: '',
     statusTag: 'info',
+    statusEffect: 'light',
+    statusStruck: false,
     metaItems: () => [],
     selectable: false,
     selected: false,
@@ -154,7 +165,13 @@ function onCheckboxChange(value: unknown): void {
     </div>
 
     <div class="archive-row__side">
-      <el-tag v-if="statusText" size="small" :type="statusTag">{{ statusText }}</el-tag>
+      <el-tag
+        v-if="statusText"
+        size="small"
+        :type="statusTag"
+        :effect="statusEffect"
+        :class="{ 'archive-row__status--void': statusStruck }"
+      >{{ statusText }}</el-tag>
       <div
         v-if="$slots.actions"
         class="archive-row__actions"
@@ -268,5 +285,11 @@ function onCheckboxChange(value: unknown): void {
 
 .archive-row__actions :deep(.el-button + .el-button) {
   margin-left: 0;
+}
+
+/* Phase 340：「已撤销」= 白底描边 + 删除线，与「草稿」的浅灰实心分开 */
+.archive-row__status--void {
+  text-decoration: line-through;
+  opacity: 0.72;
 }
 </style>

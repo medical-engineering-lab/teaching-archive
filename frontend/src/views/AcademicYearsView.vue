@@ -12,9 +12,20 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/notify'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { filterRowsByKeyword, useClientTableSort } from '@/composables/useTableSort'
+import TablePager from '@/components/TablePager.vue'
 
 const authStore = useAuthStore()
 const years = ref<AcademicYear[]>([])
+/** Phase 348：全量排序 + 关键字筛选后再分页切片。 */
+const yearKeyword = ref('')
+const { onSortChange: onYearSortChange, sortedRows: sortedYears } =
+  useClientTableSort<AcademicYear>(years)
+const filteredYears = computed(() =>
+  filterRowsByKeyword(sortedYears.value, yearKeyword.value, ['label', 'start_date', 'end_date']),
+)
+const { page: yearsPage, pageRows: yearPageRows } = usePagedRows(() => filteredYears.value)
 const loading = ref(false)
 const dialogVisible = ref(false)
 const editingYear = ref<number | null>(null)
@@ -193,11 +204,27 @@ async function onDelete(row: AcademicYear): Promise<void> {
             <span class="title">学年与学期管理</span>
             <span class="hint">展开学年可查看、设置第一/第二学期</span>
           </div>
-          <el-button v-if="canEdit" type="primary" @click="openCreate">新增学年</el-button>
+          <div class="header-actions">
+            <el-input
+              v-model="yearKeyword"
+              clearable
+              size="small"
+              placeholder="搜索学年 / 日期"
+              style="width: 200px"
+            />
+            <el-button v-if="canEdit" type="primary" @click="openCreate">新增学年</el-button>
+          </div>
         </div>
       </template>
 
-      <el-table v-loading="loading" :data="years" row-key="start_year" border size="small">
+      <el-table
+        v-loading="loading"
+        :data="yearPageRows"
+        row-key="start_year"
+        border
+        size="small"
+        @sort-change="onYearSortChange"
+      >
         <el-table-column type="expand">
           <template #default="{ row }">
             <div class="term-panel">
@@ -230,9 +257,9 @@ async function onDelete(row: AcademicYear): Promise<void> {
             </div>
           </template>
         </el-table-column>
-        <el-table-column prop="label" label="学年" width="140" />
-        <el-table-column prop="start_date" label="学年开始" width="120" />
-        <el-table-column prop="end_date" label="学年结束" width="120" />
+        <el-table-column prop="label" label="学年" width="140" sortable="custom" />
+        <el-table-column prop="start_date" label="学年开始" width="120" sortable="custom" />
+        <el-table-column prop="end_date" label="学年结束" width="120" sortable="custom" />
         <el-table-column label="当前学年" width="100">
           <template #default="{ row }">
             <el-tag v-if="row.is_current" size="small" type="success">当前</el-tag>
@@ -252,6 +279,7 @@ async function onDelete(row: AcademicYear): Promise<void> {
           </template>
         </el-table-column>
       </el-table>
+      <TablePager v-model:page="yearsPage" :total="filteredYears.length" />
     </el-card>
 
     <AppFormDialog
@@ -351,6 +379,12 @@ async function onDelete(row: AcademicYear): Promise<void> {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
+}
+
+.header-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
 }
 
 .title {

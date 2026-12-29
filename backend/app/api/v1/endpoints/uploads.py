@@ -29,9 +29,18 @@ async def upload_policy(
         ...,
         description="上传入口：material（材料链）/ attachment（表单附件）/ amend（归档后修改申请）",
     ),
+    purpose: str | None = Query(
+        None,
+        description="材料用途（可选）：evidence = 表29「佐证材料」行（只收 zip/rar/7z 压缩包）",
+    ),
     session=Depends(get_session),
     principal: Principal = Depends(get_current_principal),
 ) -> dict:
     _ = principal
+    if purpose:
+        special = await upload_policy_service.policy_for_purpose(session, purpose)
+        if special is not None:
+            allowed, max_bytes = special
+            return success({"allowed_extensions": allowed, "max_bytes": max_bytes})
     allowed, max_bytes = await upload_policy_service.policy_for(session, entry)
     return success({"allowed_extensions": allowed, "max_bytes": max_bytes})

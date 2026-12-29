@@ -24,10 +24,11 @@
 
 from __future__ import annotations
 
+import datetime as dt
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal
@@ -35,7 +36,7 @@ from app.core.errors import ErrorCode, bad_request, forbidden
 from app.models.archive import Archive
 from app.models.category import ArchiveCategory
 from app.models.department import Department
-from app.models.enums import ArchiveType, DataScope
+from app.models.enums import ArchiveStatus, ArchiveType, DataScope
 from app.models.form import ArchiveForm
 from app.models.user import Role, User, UserRole
 from app.schemas.archives import (
@@ -57,6 +58,12 @@ class _Target:
     department_id: int
     department_name: str | None
     owner_user_id: int
+    #: Phase 307：由**职能部门**映射过来的目标（档案归院系，负责人是该部门负责人）
+    is_functional: bool = False
+    #: Phase 311：计算「栏目范围」时用的部门 id —— 职能部门映射成院系后，
+    #: `department_id` 变成院系了，但用户勾的栏目范围是按**该职能部门**存的，
+    #: 所以这里单独记住原始部门 id（否则会退化成"院系全部 94 项"）。
+    scope_dept_id: int | None = None
 
     @property
     def is_college(self) -> bool:
@@ -160,13 +167,35 @@ async def resolve_targets(
         if not principal.is_super and college_id is not None and parent != college_id:
             raise forbidden("只能为本院教研室发布档案任务", ErrorCode.DATA_SCOPE_DENIED)
         college = parent or college_id or 0
+        college_name = getattr(await session.get(Department, int(college)), "name", None) if college else None
         director = await _room_director(session, dept_id)
+        # Phase 307：职能部门（学生部门 / 实验中心 / 科研 / 教学运行）维护的是**院系档案**，
+        # 不给自己建一套 —— 目标档案归到院系节点，负责人取该部门负责人。
+        if str(getattr(dept, "kind", "TEACHING")) == "FUNCTIONAL":
+            if director is None:
+                raise bad_request(
+                    f"「{dept.name}」还没设置部门负责人，请先在「人员与组织」里指定",
+                    ErrorCode.INVALID_PARAMETER,
+                )
+            targets.append(
+                _Target(
+                    college_id=college,
+                    department_id=int(college or dept.id),
+                    department_name=(f"{college_name}（{dept.name}维护）" if college_name else dept.name),
+                    owner_user_id=int(director),
+                    is_functional=True,
+                    # 栏目范围按**这个职能部门**自己勾的算
+                    scope_dept_id=int(dept.id),
+                )
+            )
+            continue
         targets.append(
             _Target(
                 college_id=college,
                 department_id=int(dept.id),
                 department_name=dept.name,
                 owner_user_id=int(director or principal.user_id),
+                scope_dept_id=int(dept.id),
             )
         )
 
@@ -183,18 +212,65 @@ async def resolve_targets(
                 department_id=int(college_node_id),
                 department_name=college.name,
                 owner_user_id=int(principal.user_id),
+                scope_dept_id=int(college_node_id),
             )
         )
 
-    # 去重（同一个室被传两次时不重复算）
-    seen: set[int] = set()
-    unique: list[_Target] = []
+    # 去重。
+    #
+    # Phase 307：职能部门与「院系本身」指向同一个 department_id。
+    # Phase 313（用户口径「指定了学生部门和实验中心 2 个部门，但只显示一个」）：
+    # **多个职能部门要各自保留**（各自有负责人和自己的栏目范围），只按 `scope_dept_id` 去重；
+    # 只有"纯院系目标"与职能部门冲突时才让位（职能部门在，院系那条就不需要了）。
+    plain: dict[int, _Target] = {}
+    functional: dict[int, _Target] = {}
+    order: list[tuple[str, int]] = []
     for target in targets:
-        if target.department_id in seen:
+        dept = int(target.department_id)
+        if target.is_functional:
+            scope = int(target.scope_dept_id or dept)
+            key = ("f", scope)
+            if key not in functional:
+                functional[scope] = target
+                order.append(key)
             continue
-        seen.add(target.department_id)
-        unique.append(target)
-    return unique
+        key = ("p", dept)
+        if dept not in plain:
+            plain[dept] = target
+            order.append(key)
+
+    resolved: list[_Target] = []
+    for kind, key in order:
+        if kind == "f":
+            resolved.append(functional[key])
+        else:
+            # 该院系已有职能部门接手 → 不再单独下发院系那套（负责人会打架）
+            if any(int(t.department_id) == key for t in functional.values()):
+                continue
+            resolved.append(plain[key])
+    return resolved
+
+
+def categories_for_department(
+    leaves: list[Any],
+    mapping: dict[Any, list[int]] | None,
+    department_id: int,
+) -> list[Any]:
+    """该教研室**要做哪些栏目**（Phase 277）。
+
+    `mapping` 为空 = 老口径「全室做全部末级栏目」；
+    `mapping` 里给了这个室 → 只做它勾的那些（"有的室做全部、有的室只做一部分"）；
+    给了 mapping 但**没有这个室**的键 → 仍按全部（前端不勾就是全选）。
+    """
+    if not mapping:
+        return leaves
+    ids = mapping.get(department_id)
+    if ids is None:
+        ids = mapping.get(str(department_id))  # 走 JSON body 时键是字符串
+    if ids is None:
+        return leaves
+    allowed = {int(item) for item in ids}
+    return [category for category in leaves if int(category.id) in allowed]
 
 
 async def _existing_category_ids(
@@ -233,27 +309,32 @@ async def preview(
     year: int,
     department_ids: list[int] | None = None,
     include_college: bool = False,
+    department_categories: dict[Any, list[int]] | None = None,
 ) -> AnnualTaskPreview:
     """发布前盘点：逐目标给出「总项数 / 已有 / 本次会新建几项」。"""
     targets = await resolve_targets(
         session, principal, department_ids=department_ids, include_college=include_college
     )
     leaves = await _leaf_categories(session)
-    leaf_ids = {int(c.id) for c in leaves}
     rows: list[AnnualTaskTarget] = []
     for target in targets:
+        # Phase 277：每个室可以有**自己的栏目范围**（不再一律 81 项）
+        allowed = categories_for_department(
+            leaves, department_categories, int(target.scope_dept_id or target.department_id)
+        )
+        allowed_ids = {int(c.id) for c in allowed}
         existing = await _existing_category_ids(
             session, year=year, department_id=target.department_id
         )
-        have = len(leaf_ids & existing)
+        have = len(allowed_ids & existing)
         rows.append(
             AnnualTaskTarget(
                 department_id=target.department_id,
                 department_name=target.department_name,
                 is_college=target.is_college,
-                total=len(leaf_ids),
+                total=len(allowed_ids),
                 existing=have,
-                missing=max(len(leaf_ids) - have, 0),
+                missing=max(len(allowed_ids) - have, 0),
             )
         )
     return AnnualTaskPreview(
@@ -265,6 +346,107 @@ async def preview(
     )
 
 
+async def purge_draft_task_archives(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    year: int,
+    dry_run: bool = False,
+) -> dict[str, Any]:
+    """删除本学年**由学年任务铺出来、且没人填过**的草稿档案（Phase 302）。
+
+    用户原话：「增加一个删除学年档案任务」。
+
+    安全边界（用户选的「只删未填报的草稿」）：
+    - 只动 `description` 含「学年教学档案任务」的档案（学年任务铺的，不是手工建的）；
+    - `status` 必须是 `draft`，已提交 / 审核中 / 已归档一律不动；
+    - **有任何填报痕迹就不删**：表单内容非空 / 有附件 / 材料不是 draft / 已生成归档 PDF。
+
+    删除是**软删**（可恢复），返回 `{deleted, kept}`（`kept` 是被跳过的条数）。
+    """
+    from sqlalchemy import update as sa_update  # noqa: PLC0415
+
+    from app.models.form import ArchiveFormAttachment, ArchiveFormData, ArchiveFormInstance  # noqa: PLC0415
+    from app.models.maintenance import MaintenanceItem  # noqa: PLC0415
+    from app.repositories import archive_repository  # noqa: PLC0415
+
+    targets = await resolve_targets(session, principal, department_ids=None, include_college=True)
+    scope_ids = {int(t.department_id) for t in targets}
+    if not scope_ids:
+        return {"deleted": 0, "kept": 0}
+    # ⚠️ Phase 304 修：`resolve_targets` 不传教研室时只回"院系节点"一个目标，
+    # 所以院系管理员以前**只能删掉院系那套**、各教研室的 94×N 份一份都不动。
+    # 这里把本院下属教研室一起纳入范围（超管不限范围）。
+    if principal.is_super:
+        scope_ids = set()
+    elif principal.college_id:
+        room_ids = (
+            await session.scalars(
+                select(Department.id).where(
+                    Department.parent_id == int(principal.college_id),
+                    Department.deleted_at.is_(None),
+                )
+            )
+        ).all()
+        scope_ids |= {int(row) for row in room_ids}
+
+    conditions = [
+        Archive.year == int(year),
+        Archive.status == str(ArchiveStatus.DRAFT),
+        Archive.deleted_at.is_(None),
+        Archive.description.like("%学年教学档案任务%"),
+    ]
+    if scope_ids:
+        conditions.append(Archive.department_id.in_(scope_ids))
+
+    rows = list((await session.scalars(select(Archive).where(*conditions))).all())
+
+    deleted_ids: list[int] = []
+    kept = 0
+    for archive in rows:
+        items = list(
+            (
+                await session.scalars(
+                    select(MaintenanceItem).where(MaintenanceItem.archive_id == int(archive.id))
+                )
+            ).all()
+        )
+        dirty = any(str(item.status) != "draft" for item in items)
+        if not dirty:
+            for item in items:
+                if item.form_instance_id:
+                    content = await session.scalar(
+                        select(ArchiveFormData.content).where(
+                            ArchiveFormData.instance_id == int(item.form_instance_id)
+                        )
+                    )
+                    if content:
+                        dirty = True
+                        break
+                attached = await session.scalar(
+                    select(func.count())
+                    .select_from(ArchiveFormAttachment)
+                    .where(
+                        ArchiveFormAttachment.maintenance_item_id == int(item.id),
+                        ArchiveFormAttachment.deleted_at.is_(None),
+                    )
+                )
+                if attached:
+                    dirty = True
+                    break
+        if dirty:
+            kept += 1
+            continue
+        if dry_run:
+            deleted_ids.append(int(archive.id))
+            continue
+        await archive_repository.soft_delete(session, archive, when=dt.datetime.now(tz=dt.UTC))
+        deleted_ids.append(int(archive.id))
+
+    await session.flush()
+    return {"deleted": len(deleted_ids), "kept": kept, "archive_ids": deleted_ids}
+
+
 async def publish(
     session: AsyncSession,
     *,
@@ -273,8 +455,14 @@ async def publish(
     department_ids: list[int] | None = None,
     include_college: bool = False,
     meta: dict[str, Any] | None = None,
+    department_categories: dict[Any, list[int]] | None = None,
+    deadline: dt.date | None = None,
+    note: str | None = None,
+    reassign_existing: bool = False,
 ) -> AnnualTaskPublishResult:
     """发布本学年档案任务（幂等）：逐目标只补缺口，负责人按目标取（室主任 / 发布人）。"""
+    from app.models.maintenance import MaintenanceItem  # noqa: PLC0415
+
     from app.services import archive_service
 
     targets = await resolve_targets(
@@ -282,7 +470,6 @@ async def publish(
     )
     meta = meta or {}
     leaves = await _leaf_categories(session)
-    leaf_ids = {int(c.id) for c in leaves}
 
     created_ids: list[int] = []
     rows: list[AnnualTaskTarget] = []
@@ -292,8 +479,42 @@ async def publish(
         existing = await _existing_category_ids(
             session, year=year, department_id=target.department_id
         )
-        missing = [c for c in leaves if int(c.id) not in existing]
+        # Phase 277：只铺这个室该做的栏目（缺省 = 全部）
+        allowed = categories_for_department(
+            leaves, department_categories, int(target.scope_dept_id or target.department_id)
+        )
+        missing = [c for c in allowed if int(c.id) not in existing]
         created_here = 0
+        # Phase 312（用户口径「现在还是不让指定」）：档案已经在库里时，
+        # 允许把负责人**改派**给这次选中的目标（典型场景：职能部门接手院系那套）。
+        # 只动 draft 的档案；已提交/已归档一律不碰。
+        if reassign_existing and existing:
+            rows_to_reassign = (
+                await session.scalars(
+                    select(Archive).where(
+                        Archive.year == int(year),
+                        Archive.department_id == int(target.department_id),
+                        Archive.deleted_at.is_(None),
+                        Archive.status == str(ArchiveStatus.DRAFT),
+                        Archive.category_id.in_([int(c.id) for c in allowed]),
+                    )
+                )
+            ).all()
+            for archive_row in rows_to_reassign:
+                if int(archive_row.responsible_user_id) == int(target.owner_user_id):
+                    continue
+                # ⚠️ 必须走 `reassign_responsible`，不能只改 archive 那一列：
+                # 它会把 `archive_member(OWNER)` / `maintenance_item.user_id` /
+                # `archive_form_instance.member_user_id` 一起同步（Phase 227 口径）。
+                # 光改 archive 会让新负责人「维护档案」里一条都看不到（用户 2026-12-04 反馈）。
+                await archive_service.reassign_responsible(
+                    session,
+                    principal=principal,
+                    archive_id=int(archive_row.id),
+                    responsible_user_id=int(target.owner_user_id),
+                    meta=meta,
+                )
+                created_here += 1
         for category in missing:
             entry_mode = str(getattr(category, "entry_mode", "") or "").upper()
             form_id: int | None = None
@@ -318,7 +539,7 @@ async def publish(
                     year=int(year),
                     responsible_user_id=int(target.owner_user_id),
                     archive_type=str(ArchiveType.PROJECT),
-                    description=(
+                    description=note or (
                         f"{year} 学年教学档案任务（"
                         f"{'院系' if target.is_college else '教研室'}发布）"
                     ),
@@ -345,16 +566,43 @@ async def publish(
             if archive_row is not None and form_id is None:
                 from app.services import archive_entry_service
 
-                await archive_entry_service.create_material(
+                # Phase 319：`create_archive` 自 Phase 240 起**自己就会铺一条无表材料**，
+                # 这里再补一条会变成两条一样的（用户在 T55 上看到的重复行）。
+                # 只有档案下**一条材料都没有**时才补。
+                existing_items = await session.scalar(
+                    select(func.count())
+                    .select_from(MaintenanceItem)
+                    .where(MaintenanceItem.archive_id == int(archive_row.id))
+                )
+                if not existing_items:
+                    await archive_entry_service.create_material(
+                        session,
+                        principal=principal,
+                        archive=archive_row,
+                        user_id=int(target.owner_user_id),
+                        form_id=None,
+                        title=name,
+                        year=int(year),
+                        term=0,
+                        meta={**meta, "source": "annual_task"},
+                    )
+                # 2026-12-23：表29 还要一行「佐证材料（压缩包）」—— 幂等，幂等重复调用不建第二条。
+                await archive_entry_service.ensure_evidence_material(
                     session,
                     principal=principal,
                     archive=archive_row,
                     user_id=int(target.owner_user_id),
-                    form_id=None,
-                    title=name,
                     year=int(year),
                     term=0,
                     meta={**meta, "source": "annual_task"},
+                )
+            if deadline is not None:
+                from sqlalchemy import update as sa_update  # noqa: PLC0415
+
+                await session.execute(
+                    sa_update(MaintenanceItem)
+                    .where(MaintenanceItem.archive_id == int(row.archive_id))
+                    .values(deadline=deadline)
                 )
             if target.is_college:
                 # 院系那套**不是**公共池。`create_archive` 对 `department_id == college_id`
@@ -364,13 +612,14 @@ async def publish(
                 if archive_row is not None:
                     archive_row.assign_status = "assigned"
 
-        have = len(leaf_ids & existing)
+        allowed_ids = {int(c.id) for c in allowed}
+        have = len(allowed_ids & existing)
         rows.append(
             AnnualTaskTarget(
                 department_id=target.department_id,
                 department_name=target.department_name,
                 is_college=target.is_college,
-                total=len(leaf_ids),
+                total=len(allowed_ids),
                 existing=have,
                 missing=len(missing),
                 created=created_here,

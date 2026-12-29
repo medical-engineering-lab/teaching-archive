@@ -26,23 +26,28 @@
  * 复用档案列表的统一卡片行 `ArchiveCompactRow`（只换展示形态，判据与按钮一字未改）。
  * 本页卡片**不可点击** —— 改前表格也没有行点击，不要顺手加「点卡片看详情」。
  */
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import {
   cancelProject,
-  createProject,
   deleteProjectRecord,
   listProjects,
   type ProjectRow,
 } from '@/api/maintenance'
-import { fetchCategoryTree } from '@/api/business'
-import { listRooms, type OrgNode } from '@/api/organization'
+import { useCurrentAcademicYear } from '@/composables/useCurrentAcademicYear'
+import { fetchUsersPage, listRooms, type OrgNode } from '@/api/organization'
 import {
+  fetchAnnualTaskCategories,
+  searchArchives,
+  purgeAnnualTaskDrafts,
   previewAnnualTask,
   publishAnnualTask,
+  type AnnualTaskCategory,
   type AnnualTaskPreview,
+  type AnnualTaskPublishResult,
+  type ArchiveRow,
 } from '@/api/archives'
-import { themeNoOf } from '@/utils/naturalSort'
 import { termLabel } from '@/utils/maintenanceStatus'
 import { isProjectEditable, projectStatusMeta } from '@/utils/projectStatus'
 import { useAuthStore } from '@/stores/auth'
@@ -51,7 +56,16 @@ import { promptArchiveRevokeReason } from '@/utils/archiveRevoke'
 import AppFormDialog from '@/components/AppFormDialog.vue'
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
 import { maxArchiveIdOf } from '@/utils/newBadge'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { filterRowsByKeyword, useClientTableSort } from '@/composables/useTableSort'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
+import TablePager from '@/components/TablePager.vue'
+import {
+  ROOM_TEMPLATE_EXCLUDED_TABLES,
+  filterRoomTemplateCategories,
+} from '@/utils/annualTaskRoomTemplate'
 
+const router = useRouter()
 const authStore = useAuthStore()
 const props = withDefaults(defineProps<{ reviewArchiveIds?: number[] }>(), {
   reviewArchiveIds: () => [],
@@ -68,46 +82,147 @@ const emit = defineEmits<{
   (e: 'dot-state', payload: { maxArchiveId: number; pendingConfigIds: number[] }): void
 }>()
 const reviewArchiveIdSet = computed(() => new Set(props.reviewArchiveIds.map(Number)))
-const canDispatch = computed(() => authStore.hasPermission('maintenance:project:dispatch'))
-
-/** Phase 79：项目下发表单从独立页签改到弹窗，用该开关控制显隐。 */
-const dispatchVisible = ref(false)
 const rooms = ref<OrgNode[]>([])
-const submitting = ref(false)
-
-/**
- * 2026-11-19（用户裁决）：**表格下拉下线**，学院下发只定「项目 + 下发对象 + 档案类别」。
- *
- * 连带把「完成形式」单选也一起废掉了：那两项本质上都是在回答"这张表填不填"，
- * 既然表完全由教研室在「项目中心 → 项目配置」里选，模式就不该有第二个来源。
- * 现在下发一律是 `FORM_AND_ATTACHMENT`（两可：教研室可自行选表，也可只传附件）。
- *
- * 为什么不用 `ATTACHMENT_ONLY`：学院下发「仅文件」时模式被锁死，
- * 教研室配置阶段一选表就被 403「档案模式已由学院设置」挡住，项目永远只能传附件。
- * `FORM_AND_ATTACHMENT` 是"两可"，既不堵死附件，也不堵死选表。
- */
-/** 档案类别（一级栏目 S1–S9）的 id；**0 = 全部**（不限类别）。 */
-const categoryId = ref(0)
-/** 9 个一级类别（含名称），供「档案类别」下拉用全称展示。 */
-const categoryNodes = ref<{ id: number; code: string; name: string; childIds: number[] }[]>([])
-
-/** 下发表单：只做「项目 + 下发对象」，表格与人留给教研室配置。 */
-const form = ref({
-  title: '',
-  year: new Date().getFullYear(),
-  term: 0,
-  department_ids: [] as number[],
-  /**
-   * 2026-11-19（用户裁决）：**默认开启** —— 主任当负责人是常态，让学院少点一下。
-   * 没选教研室时该开关无对象可指，提交时按不勾处理（见 `submitDispatch`）。
-   */
-  use_director: true,
-  deadline: null as string | null,
-  description: '',
-})
 
 /** 项目进度列表。 */
 const projects = ref<ProjectRow[]>([])
+
+/**
+ * Phase 309（2026-12-04 用户口径）：「列出所有已经添加的信息而不是当前信息」。
+ *
+ * 项目进度列表只读 `project` 表，而**学年任务发布**铺出来的是档案（不带 project），
+ * 于是发完 21 项这里仍显示「暂无项目」。补一份"本学年档案"清单：把当前学年
+ * **所有已添加的档案**（项目档案 + 学年任务档案）列出来，才是"全部信息"。
+ */
+const yearArchives = ref<ArchiveRow[]>([])
+
+/** 人员 → 所属部门（Phase 323：判断"档案算哪个部门承担的"用）。 */
+async function loadUserDeptMap(): Promise<void> {
+  if (Object.keys(userDeptMap.value).length) return
+  try {
+    const page = await fetchUsersPage({ page: 1, page_size: 100 })
+    const map: Record<number, number> = {}
+    for (const user of page.items ?? []) {
+      if (user.department_id != null) map[user.id] = Number(user.department_id)
+    }
+    userDeptMap.value = map
+    const kinds: Record<number, string> = {}
+    for (const room of rooms.value) kinds[room.id] = room.kind ?? 'TEACHING'
+    deptKindMap.value = kinds
+  } catch {
+    /* 映射失败就用档案自身的 department_id 归属 */
+  }
+}
+const yearArchiveTotal = ref(0)
+
+/**
+ * Phase 310：按部门汇总本学年档案数。
+ *
+ * Phase 323（2026-12-04 用户口径）：「应该显示**所有部门**承担的档案工作，点详细能看具体是哪些档案」——
+ * 所以这里以**部门清单为骨架**（院系 + 全部教研室/职能部门，0 条也列），
+ * 每条带自己的档案明细，供展开查看。
+ *
+ * 归属口径：默认按 `archive.department_id`；若该档案的**负责人在职能部门**
+ * （学生部门/实验中心/科研/教学运行），就算到那个部门名下 —— 职能部门维护的是院系档案，
+ * 按 department_id 统计它们会永远是 0。
+ */
+const userDeptMap = ref<Record<number, number>>({})
+const deptKindMap = ref<Record<number, string>>({})
+
+/** 部门清单：院系 + 全部教研室/职能部门（只统计启用中的）。 */
+const deptRows = computed(() => {
+  const rows: {
+    id: number
+    name: string
+    kind: string
+    total: number
+    draft: number
+    reviewing: number
+    archived: number
+    archives: ArchiveRow[]
+  }[] = []
+  const collegeId = authStore.profile.collegeId
+  const byId = new Map<number, (typeof rows)[number]>()
+  if (collegeId) {
+    const college = rows.push({
+      id: collegeId,
+      name: authStore.profile.collegeName ?? '院系',
+      kind: 'COLLEGE',
+      total: 0,
+      draft: 0,
+      reviewing: 0,
+      archived: 0,
+      archives: [],
+    })
+    byId.set(collegeId, rows[college - 1])
+  }
+  for (const room of rooms.value) {
+    if (room.status === 0) continue
+    const row = {
+      id: room.id,
+      name: room.name,
+      kind: room.kind ?? 'TEACHING',
+      total: 0,
+      draft: 0,
+      reviewing: 0,
+      archived: 0,
+      archives: [] as ArchiveRow[],
+    }
+    rows.push(row)
+    byId.set(room.id, row)
+  }
+
+  const bump = (row: (typeof rows)[number], archive: ArchiveRow): void => {
+    row.total += 1
+    row.archives.push(archive)
+    const status = String(archive.status)
+    if (status === 'draft') row.draft += 1
+    else if (status === 'archived') row.archived += 1
+    else if (status === 'submitted' || status === 'reviewing' || status === 'rejected')
+      row.reviewing += 1
+  }
+
+  for (const archive of yearArchives.value) {
+    const deptId = Number(archive.department_id ?? 0)
+    const ownerDept = userDeptMap.value[archive.responsible_user_id ?? -1]
+    const ownerKind = ownerDept ? deptKindMap.value[ownerDept] : undefined
+
+    // ① 院系档案（department_id === college_id）：**全部计入院系行** ——
+    //    用户要的是"院系档案的明细"，不能因为分给职能部门维护就从这行消失。
+    const ownRow = byId.get(deptId)
+    if (ownRow) bump(ownRow, archive)
+
+    // ② 院系档案若由**职能部门**的负责人承担，再记一笔到该部门（维护分工，与院系行重叠）
+    if (
+      ownerDept &&
+      ownerKind === 'FUNCTIONAL' &&
+      ownerDept !== deptId &&
+      byId.has(ownerDept) &&
+      deptId === Number(authStore.profile.collegeId ?? -1)
+    ) {
+      bump(byId.get(ownerDept)!, archive)
+    }
+  }
+  return rows.sort((a, b) => b.total - a.total || a.name.localeCompare(b.name))
+})
+
+/** Phase 323：展开行（按部门看具体档案）。 */
+const expandedDeptIds = ref<number[]>([])
+
+function toggleDeptExpand(deptId: number): void {
+  expandedDeptIds.value = expandedDeptIds.value.includes(deptId)
+    ? expandedDeptIds.value.filter((id) => id !== deptId)
+    : [...expandedDeptIds.value, deptId]
+}
+
+const ARCHIVE_STATUS_LABELS: Record<string, string> = {
+  draft: '草稿',
+  submitted: '待审核',
+  reviewing: '审核中',
+  archived: '已归档',
+  rejected: '已退回',
+  void: '已作废',
+}
 const loading = ref(false)
 const keyword = ref('')
 
@@ -117,22 +232,6 @@ const keyword = ref('')
  * 不再从表格的 `theme_code` 去重反推 —— 那样只能看到"配了在线表格的 5 个主题"，
  * 让人误以为分类只有 5 类。这里直接读栏目树的一级节点，另在模板里补首项「全部」。
  */
-async function loadCategories(): Promise<void> {
-  try {
-    const tree = await fetchCategoryTree()
-    categoryNodes.value = tree
-      .filter((node) => node.level === 1)
-      .map((node) => ({
-        id: node.id,
-        code: node.code,
-        name: node.name,
-        childIds: (node.children ?? []).map((child) => child.id),
-      }))
-      .sort((a, b) => themeNoOf(a.code) - themeNoOf(b.code))
-  } catch {
-    categoryNodes.value = []
-  }
-}
 
 async function loadRooms(): Promise<void> {
   const collegeId = authStore.profile.collegeId
@@ -147,6 +246,10 @@ async function loadRooms(): Promise<void> {
   }
 }
 
+function goArchiveCenter(): void {
+  router.push('/archives')
+}
+
 async function loadProgress(): Promise<void> {
   loading.value = true
   try {
@@ -156,6 +259,32 @@ async function loadProgress(): Promise<void> {
       page_size: 100,
     })
     projects.value = result.items
+    // 本学年**所有已添加的档案**（含学年任务铺出来的，不只是 project）
+    try {
+      // ⚠️ 当前学年是异步拉的，不 await 会读到空值 → 传 undefined/去年 → 拉到空列表
+      await loadCurrentYear()
+      const year = currentYearStart.value
+      // 后端单页上限 100，本学年档案可能更多（院系 + 各教研室）→ 翻页取全，
+      // 否则表头写「115 条」、分页条却只有 100 条，对不上。
+      await loadUserDeptMap()
+      const collected: ArchiveRow[] = []
+      let total = 0
+      for (let page = 1; page <= 10; page += 1) {
+        const chunk = await searchArchives({
+          year: year ?? undefined,
+          page,
+          page_size: 100,
+        })
+        total = chunk.total ?? 0
+        collected.push(...(chunk.items ?? []))
+        if (collected.length >= total || !(chunk.items ?? []).length) break
+      }
+      yearArchives.value = collected
+      yearArchiveTotal.value = total
+    } catch {
+      yearArchives.value = []
+      yearArchiveTotal.value = 0
+    }
   } catch (err) {
     projects.value = []
     notifyError(err instanceof Error ? err.message : '加载项目进度失败')
@@ -208,11 +337,6 @@ function cardMeta(row: ProjectRow): string[] {
 }
 
 /** Phase 79：打开下发表单弹窗。 */
-function openDispatch(): void {
-  dispatchVisible.value = true
-  // 类别候选按需拉一次（栏目树很少变；失败就退化成只有「全部」）。
-  if (!categoryNodes.value.length) void loadCategories()
-}
 
 async function onDeleteRecord(row: ProjectRow): Promise<void> {
   if (row.can_delete_record !== true) return
@@ -232,52 +356,6 @@ async function onDeleteRecord(row: ProjectRow): Promise<void> {
     reload()
   } catch (err) {
     notifyError(err instanceof Error ? err.message : '删除记录失败')
-  }
-}
-
-async function submitDispatch(): Promise<void> {
-  if (!form.value.title.trim()) {
-    ElMessage.warning('请填写项目名称')
-    return
-  }
-  // 类别可以留「全部」（不限），所以不强制必选。
-  //
-  // 2026-11-19：负责人开关改为**默认开启**，所以不能再沿用"勾了主任就必须先选教研室"
-  // 那种拦人式校验 —— 否则「不选教研室 = 只建项目不下发」这条既有路径会被默认值堵死。
-  // 改成**按语义收敛**：主任挂在教研室上，没选教研室时「主任当负责人」无对象可指，
-  // 直接按不勾提交（后端也只认 `use_director && department_ids` 的组合）。
-  const useDirector = form.value.use_director && form.value.department_ids.length > 0
-  submitting.value = true
-  try {
-    await createProject({
-      title: form.value.title.trim(),
-      year: form.value.year,
-      term: form.value.term,
-      college_id: authStore.profile.collegeId ?? null,
-      department_ids: form.value.department_ids,
-      // 负责人/协作人由教研室在「项目配置」配；
-      // 勾选「教研室主任为负责人」时由各室主任直接任负责人。
-      use_director: useDirector,
-      // 2026-11-19：学院不再选表 —— 模式固定「两可」（教研室可自行选表，也可只传附件）。
-      // 注意不能省这个字段：后端缺省按 `FORM_ONLY` 处理，且 `FORM_ONLY` 必须带 form_ids。
-      archive_mode: 'FORM_AND_ATTACHMENT',
-      // 档案类别：0 = 全部（不传，后端按兜底栏目落档，且不锁类别）。
-      topic_id: categoryId.value || undefined,
-      deadline: form.value.deadline || null,
-      description: form.value.description.trim() || null,
-    })
-    // Phase 79：发布成功 → 关闭弹窗 + 刷新进度（不再自动跳转页签）。
-    ElMessage.success('发布成功，已刷新进度')
-    form.value.title = ''
-    form.value.description = ''
-    form.value.deadline = null
-    categoryId.value = 0
-    dispatchVisible.value = false
-    await loadProgress()
-  } catch (err) {
-    notifyError(err instanceof Error ? err.message : '项目下发失败')
-  } finally {
-    submitting.value = false
   }
 }
 
@@ -310,10 +388,150 @@ const annualVisible = ref(false)
 const annualLoading = ref(false)
 const annualPublishing = ref(false)
 const annualYear = ref<number>(new Date().getFullYear())
-const annualDeptIds = ref<number[]>([])
+/**
+ * Phase 301（2026-12-03 用户口径）：「下发教研室」→ **下发对象**，下拉里同时包含
+ * **院系本身 + 各教研室**（不再用单独的"院系本身"开关）。
+ */
+const annualTargetIds = ref<number[]>([])
+
+/** 本院节点的 id（`null` = 超管视角下看不出本院，那就不提供"院系"选项）。 */
+const annualCollegeId = computed(() => authStore.profile.collegeId ?? null)
+
+/** 下拉选项：第一项是院系，后面跟各教研室。 */
+const annualTargetOptions = computed(() => {
+  const items: { id: number; name: string; isCollege: boolean; isFunctional?: boolean }[] = []
+  if (annualCollegeId.value) {
+    items.push({
+      id: annualCollegeId.value,
+      name: `${authStore.profile.collegeName ?? '院系'}（院系）`,
+      isCollege: true,
+    })
+  }
+  for (const room of rooms.value) {
+    items.push({
+      id: room.id,
+      name: room.name,
+      isCollege: false,
+      // Phase 307：职能部门（学生部门/实验中心/科研/教学运行）维护的是院系档案
+      isFunctional: room.kind === 'FUNCTIONAL',
+    })
+  }
+  return items
+})
+
+/** 拆给接口：教研室列表 + 是否含院系。 */
+const annualDeptIds = computed(() =>
+  annualTargetIds.value.filter((id) => id !== annualCollegeId.value),
+)
+const annualIncludeCollege = computed(
+  () => Boolean(annualCollegeId.value) && annualTargetIds.value.includes(annualCollegeId.value as number),
+)
 /** 院系本身那套（`department_id === college_id`）：与 2026 存量「院系也有 81 项」同形。 */
-const annualIncludeCollege = ref(true)
 const annualPreview = ref<AnnualTaskPreview | null>(null)
+
+/**
+ * Phase 306（2026-12-04 用户口径）：「发布任务之后在下面应该有一个统计的表格，说明发布成功」。
+ * 保存最近一次发布的结果（逐目标：条目数 / 已有 / 本次新建），在项目进度下方渲染成一张表。
+ */
+const annualResult = ref<AnnualTaskPublishResult | null>(null)
+
+/** Phase 348：部门总表全量列排序 + 名称搜索后再分页切片。 */
+const { onSortChange: onDeptSortChange, sortedRows: sortedDeptRows } = useClientTableSort(deptRows)
+const deptKeyword = ref('')
+const filteredDeptRows = computed(() =>
+  filterRowsByKeyword(sortedDeptRows.value, deptKeyword.value, ['name']),
+)
+/** 2026-12-22：学院管理员可见的四张表统一分页（部门总表 / 展开的档案表 / 发布结果 / 发布预览）。 */
+const { page: deptPage, pageRows: deptPageRows } = usePagedRows(() => filteredDeptRows.value)
+const { page: annualResultPage, pageRows: annualResultPageRows } = usePagedRows(
+  () => annualResult.value?.targets ?? [],
+)
+const { page: annualPreviewPage, pageRows: annualPreviewPageRows } = usePagedRows(
+  () => annualPreview.value?.targets ?? [],
+)
+const { pageSize } = useTablePageSize()
+/** 展开行里的档案表按部门各持一页（部门 id 作键）。 */
+const nestedArchivePages = reactive<Record<number, number>>({})
+function nestedArchivePage(row: { id: number; archives: ArchiveRow[] }): number {
+  return clampPage(nestedArchivePages[row.id] ?? 1, row.archives.length, pageSize.value)
+}
+function nestedArchiveRows(row: { id: number; archives: ArchiveRow[] }): ArchiveRow[] {
+  return slicePage(row.archives, nestedArchivePage(row), pageSize.value)
+}
+
+/**
+ * Phase 277（2026-12-03 用户口径）：「有的教研室做全部档案，有的只做一部分」。
+ *
+ * `annualScopes[deptId]`：`all=true` → 该室做全部末级栏目（老口径）；
+ * `all=false` + `ids` → 只做勾中的那些。没建的室按 `all=true` 兜底。
+ */
+const { startYear: currentYearStart, load: loadCurrentYear } = useCurrentAcademicYear()
+const annualCategories = ref<AnnualTaskCategory[]>([])
+const annualScopes = reactive<Record<number, { all: boolean; ids: number[] }>>({})
+
+function scopeOf(deptId: number): { all: boolean; ids: number[] } {
+  if (!annualScopes[deptId]) annualScopes[deptId] = { all: true, ids: [] }
+  return annualScopes[deptId]
+}
+
+function onToggleAllScopes(deptId: number, all: boolean): void {
+  const scope = scopeOf(deptId)
+  scope.all = all
+  if (all) scope.ids = []
+}
+
+/**
+ * Phase 341（2026-12-05 用户口径）：「新增一个教研室模版按钮，功能是分配除去
+ * 47、55、56、57、68、20、21、60、61、63 之后的所有表格，实现快速分配」。
+ *
+ * 规则本体在 `utils/annualTaskRoomTemplate.ts`（纯函数，可单测）：排除的是**院系通用、
+ * 不由教研室承担**的表 —— 实验（实习）/ 实习基地 / 学生奖惩 / 教学投入 / 教学设备 /
+ * 实验室 / 毕业生反馈；按**表号主号**匹配，`T21-1`、`T21-2` 一起排除。
+ */
+const roomTemplateCategoryIds = computed(() =>
+  filterRoomTemplateCategories(annualCategories.value).map((category) => category.id),
+)
+
+/**
+ * 一键套模版：**每个已选教研室**都切成「自定义」并勾上模版栏目，然后重算预览。
+ * 逐个室都套（而不是只套第一个）—— 学年任务通常全院一起发，逐室点一遍没有意义。
+ */
+function applyRoomTemplate(): void {
+  if (!annualCategories.value.length) {
+    void loadAnnualCategories().then(() => {
+      if (annualCategories.value.length) applyRoomTemplate()
+    })
+    return
+  }
+  const ids = [...roomTemplateCategoryIds.value]
+  for (const room of annualSelectedRooms.value) {
+    const scope = scopeOf(room.id)
+    scope.all = false
+    scope.ids = [...ids]
+  }
+  void refreshAnnualPreview()
+}
+
+/** 勾了「下发教研室」的那些室（栏目范围只对它们有意义）。 */
+const annualSelectedRooms = computed(() => rooms.value.filter((room) => annualDeptIds.value.includes(room.id)))
+
+/** 组装 `{department_id: [category_id…]}` —— 只带"自定义"的室；全选的室不传（后端按全部）。 */
+function annualCategoryScope(): Record<number, number[]> | undefined {
+  const scope: Record<number, number[]> = {}
+  for (const room of annualSelectedRooms.value) {
+    const item = scopeOf(room.id)
+    if (!item.all) scope[room.id] = [...item.ids]
+  }
+  return Object.keys(scope).length ? scope : undefined
+}
+
+/** 自定义但一个栏目都没选 → 拦下来（不然那个室会一条都不铺）。 */
+function hasEmptyScope(): boolean {
+  return annualSelectedRooms.value.some((room) => {
+    const item = scopeOf(room.id)
+    return !item.all && item.ids.length === 0
+  })
+}
 
 /** 项目下发与学年任务都要求「学院范围」，判据同源。 */
 const canPublishAnnualTask = computed(
@@ -322,22 +540,92 @@ const canPublishAnnualTask = computed(
     (authStore.dataScope === 'COLLEGE' || authStore.profile.isSuper),
 )
 
-function openAnnualTask(): void {
+async function openAnnualTask(): Promise<void> {
   annualVisible.value = true
-  annualYear.value = form.value.year || new Date().getFullYear()
+  void loadAnnualCategories()
+  // Phase 277：默认**当前学年**（与「当期档案」同源），别让院系负责人一开弹窗就落在上一学年。
+  // ⚠️ 必须 `await`：当前学年是异步拉的，先赋值会读到空值 → 落回 `form.year`（上一学年）。
+  await loadCurrentYear()
+  annualYear.value = currentYearStart.value || new Date().getFullYear()
   // 默认全选本院教研室 —— 学年任务是「全院一盘棋」，逐室勾选是例外
-  annualDeptIds.value = rooms.value.map((item) => item.id)
-  annualIncludeCollege.value = true
+  annualTargetIds.value = annualTargetOptions.value.map((item) => item.id)
   void refreshAnnualPreview()
 }
 
+/** 栏目清单只拉一次（81 条，给「自定义栏目」下拉用）。 */
+async function loadAnnualCategories(): Promise<void> {
+  if (annualCategories.value.length) return
+  try {
+    annualCategories.value = await fetchAnnualTaskCategories()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '栏目清单加载失败')
+  }
+}
+
+/**
+ * 删除学年档案任务（Phase 302）：只删**本学年、学年任务铺的、还没人填过**的草稿。
+ *
+ * 用户选的口径是「只删未填报的草稿」——已填 / 已提交 / 已归档一条不动，
+ * 而且后端是软删（可在档案中心「已删除」里找回）。
+ */
+async function onPurgeAnnualTask(): Promise<void> {
+  // ⚠️ 当前学年是异步拉的，不 await 会读到空值、回退成「去年」（实测会去删 2026 学年 → 一份都没有）
+  await loadCurrentYear()
+  const year = currentYearStart.value || annualYear.value
+  // 先算一遍（dry-run）：把"这次会删多少、留多少"摆出来再确认，别让人盲点
+  let preview: { deleted: number; kept: number }
+  try {
+    preview = await purgeAnnualTaskDrafts(year, true)
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '统计失败')
+    return
+  }
+  if (!preview.deleted) {
+    ElMessage.info(
+      preview.kept
+        ? `${year} 学年没有可删的草稿（${preview.kept} 份有填报痕迹已保留）`
+        : `${year} 学年没有学年任务草稿`,
+    )
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将删除 ${year} 学年的 ${preview.deleted} 份未填报草稿` +
+        (preview.kept ? `（另有 ${preview.kept} 份有填报痕迹会保留）` : '') +
+        '。\n范围包含「院系本身和各教研室」；删除是软删，可在「档案中心 → 已删除」里还原。',
+      '删除学年档案任务',
+      { type: 'warning', confirmButtonText: '删除草稿', cancelButtonText: '取消' },
+    )
+  } catch {
+    return
+  }
+  try {
+    const result = await purgeAnnualTaskDrafts(year)
+    if (result.deleted) {
+      ElMessage.success(`已删除 ${result.deleted} 份未填报草稿${result.kept ? `，${result.kept} 份有填报痕迹已保留` : ''}`)
+    } else {
+      ElMessage.info(`没有可删的草稿${result.kept ? `（${result.kept} 份有填报痕迹已保留）` : ''}`)
+    }
+    await loadProgress()
+    emitDotState()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '删除失败')
+  }
+}
+
 async function refreshAnnualPreview(): Promise<void> {
+  if (hasEmptyScope()) {
+    // 自定义但没勾栏目 → 不预览（否则那个室会显示 0 项，容易误确认）
+    annualPreview.value = null
+    return
+  }
   annualLoading.value = true
   try {
     annualPreview.value = await previewAnnualTask(
       annualYear.value,
       annualDeptIds.value,
       annualIncludeCollege.value,
+      annualCategoryScope(),
     )
   } catch (err) {
     annualPreview.value = null
@@ -348,18 +636,30 @@ async function refreshAnnualPreview(): Promise<void> {
 }
 
 async function submitAnnualTask(): Promise<void> {
+  if (hasEmptyScope()) {
+    ElMessage.warning('「自定义」的教研室至少要选一个栏目')
+    return
+  }
   annualPublishing.value = true
   try {
+    // Phase 312：档案已经齐全时，这个按钮的语义是「**指定维护部门**」——
+    // 把这些档案的负责人改派到本次选中的对象（只动草稿，已提交/已归档不碰）。
+    const onlyReassign = annualPreview.value?.missing === 0
     const result = await publishAnnualTask(
       annualYear.value,
       annualDeptIds.value,
       annualIncludeCollege.value,
+      annualCategoryScope(),
+      { reassignExisting: onlyReassign },
     )
     ElMessage.success(
-      result.created
-        ? `已发布 ${result.year} 学年档案任务：新建 ${result.created} 项，已有 ${result.skipped} 项`
-        : `${result.year} 学年任务已齐全（${result.skipped} 项），无需新建`,
+      onlyReassign
+        ? `已把 ${result.created} 项档案的负责人指定给所选部门`
+        : result.created
+          ? `已发布 ${result.year} 学年档案任务：新建 ${result.created} 项，已有 ${result.skipped} 项`
+          : `${result.year} 学年任务已齐全（${result.skipped} 项），无需新建`,
     )
+    annualResult.value = result
     annualVisible.value = false
     await loadProgress()
     emitDotState()
@@ -394,21 +694,22 @@ defineExpose({ reload, emitDotState })
         <div class="list-head">
           <span>项目进度（本院）</span>
           <div class="list-tools">
-            <el-button type="primary" :disabled="!canDispatch" @click="openDispatch">
-              + 项目下发
-            </el-button>
             <!--
-              Phase 226（2026-11-19 用户口径）：**院系负责人**每年在这里发布一学年档案任务
-              （把整年 81 个条目铺成各室草稿档案，主任随后在档案中心逐项分配）。
+              Phase 226：**院系负责人**每年在这里发布一学年档案任务（整年条目铺成各室草稿档案）。
+              Phase 302（2026-12-04 用户口径）：这个动作排在「项目下发」**前面**，并配一个「删除学年档案任务」。
             -->
             <el-button
               v-if="canPublishAnnualTask"
-              plain
               type="primary"
               @click="openAnnualTask"
             >
               发布学年档案任务
             </el-button>
+            <el-button v-if="canPublishAnnualTask" plain type="danger" @click="onPurgeAnnualTask">
+              删除学年档案任务
+            </el-button>
+            <!-- Phase 324（2026-12-04 用户口径）：「项目下发」整体下线，
+                 下发统一走「发布学年档案任务」（选对象 + 栏目范围，一次铺完）。 -->
             <el-input
               v-model="keyword"
               class="kw"
@@ -473,112 +774,121 @@ defineExpose({ reload, emitDotState })
         </ArchiveCompactRow>
         <p v-if="!loading && !projects.length" class="empty-hint">暂无项目</p>
       </div>
+
+      <!--
+        Phase 309（2026-12-04 用户口径）：把**本学年所有已添加的档案**列出来 ——
+        项目进度只读 project 表，学年任务铺出来的档案不在其中，列表会显示「暂无项目」。
+      -->
+      <div v-if="yearArchiveTotal" class="year-archives">
+        <div class="year-archives-head">
+          <span>本学年各部门档案数（合计 {{ yearArchiveTotal }} 条；职能部门行为院系档案的维护分工，与「医学信息学系」行有重叠）</span>
+          <el-button link type="primary" size="small" @click="goArchiveCenter">
+            去档案中心查看
+          </el-button>
+        </div>
+        <div class="dept-toolbar">
+          <el-input
+            v-model="deptKeyword"
+            clearable
+            size="small"
+            placeholder="搜索部门"
+            style="width: 220px"
+          />
+        </div>
+        <el-table
+          :data="deptPageRows"
+          size="small"
+          border
+          row-key="id"
+          :expand-row-keys="expandedDeptIds"
+          @sort-change="onDeptSortChange"
+        >
+          <!-- Phase 323：展开行 = 这个部门承担的具体档案 -->
+          <el-table-column type="expand">
+            <template #default="{ row }">
+              <div class="dept-detail">
+                <p v-if="!row.archives.length" class="dept-detail-empty">该部门本学年暂无档案</p>
+                <el-table v-else :data="nestedArchiveRows(row)" size="small" border>
+                  <el-table-column label="档案名称" min-width="260" show-overflow-tooltip>
+                    <template #default="{ row: archive }">{{ archive.name }}</template>
+                  </el-table-column>
+                  <el-table-column label="负责人" width="140">
+                    <template #default="{ row: archive }">{{ archive.responsible_name ?? '—' }}</template>
+                  </el-table-column>
+                  <el-table-column label="状态" width="110">
+                    <template #default="{ row: archive }">
+                      <el-tag size="small" effect="plain">
+                        {{ ARCHIVE_STATUS_LABELS[archive.status] ?? archive.status }}
+                      </el-tag>
+                    </template>
+                  </el-table-column>
+                </el-table>
+                <TablePager
+                  v-if="row.archives.length"
+                  :page="nestedArchivePage(row)"
+                  :total="row.archives.length"
+                  @update:page="nestedArchivePages[row.id] = $event"
+                />
+              </div>
+            </template>
+          </el-table-column>
+          <el-table-column prop="name" label="部门" min-width="220" sortable="custom">
+            <template #default="{ row }">
+              {{ row.name }}
+              <el-tag v-if="row.kind === 'FUNCTIONAL'" size="small" type="warning" style="margin-left: 6px">
+                职能部门
+              </el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="total" label="档案数" width="100" align="right" sortable="custom" />
+          <el-table-column prop="draft" label="草稿" width="90" align="right" sortable="custom" />
+          <el-table-column prop="reviewing" label="待审/审核中" width="120" align="right" sortable="custom" />
+          <el-table-column prop="archived" label="已归档" width="90" align="right" sortable="custom" />
+          <el-table-column label="操作" width="90" align="center">
+            <template #default="{ row }">
+              <el-button link type="primary" @click="toggleDeptExpand(row.id)">详细</el-button>
+            </template>
+          </el-table-column>
+        </el-table>
+        <TablePager v-model:page="deptPage" :total="filteredDeptRows.length" />
+      </div>
+
+      <!--
+        Phase 306（2026-12-04 用户口径）：发布学年任务之后，在列表下面显示一张**结果统计表**，
+        逐目标列「条目数 / 已有 / 本次新建」，并明确写出"发布成功"。
+      -->
+      <div v-if="annualResult" class="annual-result">
+        <div class="annual-result-head">
+          <el-tag type="success" size="small" effect="dark">发布成功</el-tag>
+          <span class="annual-result-title">
+            {{ annualResult.year }} 学年档案任务：共 {{ annualResult.total }} 项 ·
+            本次新建 {{ annualResult.created }} 项 · 已有 {{ annualResult.skipped }} 项
+          </span>
+          <el-button link type="primary" size="small" @click="annualResult = null">收起</el-button>
+        </div>
+        <el-table :data="annualResultPageRows" size="small" border>
+          <el-table-column label="下发对象" min-width="180">
+            <template #default="{ row }">
+              {{ row.department_name }}
+              <el-tag v-if="row.is_college" size="small" type="info" style="margin-left: 6px">院系</el-tag>
+            </template>
+          </el-table-column>
+          <el-table-column prop="total" label="条目数" width="100" align="right" />
+          <el-table-column prop="existing" label="已有" width="100" align="right" />
+          <el-table-column label="本次新建" width="110" align="right">
+            <template #default="{ row }">
+              <span :class="{ 'is-created': row.created > 0 }">{{ row.created ?? 0 }}</span>
+            </template>
+          </el-table-column>
+        </el-table>
+        <TablePager
+          v-model:page="annualResultPage"
+          :total="annualResult.targets.length"
+        />
+      </div>
     </el-card>
 
-    <!-- ------------------------------------------------------------ 项目下发（弹窗） -->
-    <AppFormDialog v-model="dispatchVisible" title="项目下发" width="760px">
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        class="mb8"
-        title="学院只负责下发：选教研室 → 发布 → 看进度。表格由教研室在「项目中心 → 项目配置」里选定；逐表逐人、协作人同样由教研室完成。"
-      />
-      <!-- Phase 69：字段级锁定的**事前提示**（学院填了什么，就锁什么） -->
-      <el-alert
-        type="warning"
-        :closable="false"
-        show-icon
-        class="mb8"
-        title="已填写内容将对教研室锁定（档案类别、截止日期、负责人）；未填写的内容由教研室补充。"
-      />
-      <!-- 150px：让「教研室主任为负责人」8 个字一行放得下，不被折成两行 -->
-      <el-form label-width="150px" class="dispatch-form">
-        <el-form-item label="项目名" required>
-          <el-input
-            v-model="form.title"
-            maxlength="200"
-            placeholder="例如：2026-2027 学年课程建设档案"
-          />
-        </el-form-item>
-        <el-form-item label="学年 / 学期">
-          <el-input-number v-model="form.year" :min="2000" :max="2100" />
-          <el-select v-model="form.term" class="term-select">
-            <el-option label="全学年" :value="0" />
-            <el-option label="第一学期" :value="1" />
-            <el-option label="第二学期" :value="2" />
-          </el-select>
-        </el-form-item>
-        <el-form-item label="下发教研室">
-          <el-select
-            v-model="form.department_ids"
-            multiple
-            filterable
-            collapse-tags
-            collapse-tags-tooltip
-            placeholder="可多选；不选 = 只建项目不下发"
-            class="wide"
-          >
-            <el-option v-for="r in rooms" :key="r.id" :label="r.name" :value="r.id" />
-          </el-select>
-        </el-form-item>
-        <!--
-          2026-11-19（用户裁决）：这一块原来还有「完成形式」单选（在线填表 / 仅文件）
-          和「表格」下拉，两者都已下线 —— 表一律由教研室在「项目配置」选，
-          学院下发只需要定"给谁、什么类别、什么时候交"。
-        -->
-        <el-form-item label="档案类别">
-          <el-select v-model="categoryId" class="wide">
-            <el-option label="全部" :value="0" />
-            <el-option
-              v-for="c in categoryNodes"
-              :key="c.id"
-              :label="`${c.code} ${c.name}`"
-              :value="c.id"
-            />
-          </el-select>
-          <div v-if="!categoryNodes.length" class="hint">栏目树加载失败，暂时只能选「全部」。</div>
-          <div v-else class="hint">
-            选了具体类别 = 学院锁定该类别，教研室只能在其中选表；「全部」= 不限，教研室自由选表。
-          </div>
-        </el-form-item>
-        <el-form-item label="教研室主任为负责人">
-          <el-switch v-model="form.use_director" />
-          <span class="hint">
-            默认开启：由所选教研室的主任（即教研室管理员）任项目负责人；
-            关闭 = 项目先落「待配置」，负责人与协作人由教研室在「项目配置」里指定。
-            未选择教研室时该开关不生效。
-          </span>
-        </el-form-item>
-        <el-form-item label="截止日期">
-          <el-date-picker
-            v-model="form.deadline"
-            type="date"
-            value-format="YYYY-MM-DD"
-            placeholder="可留空：按学年周期取结束日期"
-          />
-        </el-form-item>
-        <el-form-item label="说明">
-          <el-input v-model="form.description" type="textarea" :rows="3" maxlength="2000" />
-        </el-form-item>
-      </el-form>
-      <template #footer>
-        <div class="dispatch-footer">
-          <span class="hint">发布成功后自动关闭并刷新项目进度。</span>
-          <div>
-            <el-button @click="dispatchVisible = false">取消</el-button>
-            <el-button
-              type="primary"
-              :loading="submitting"
-              :disabled="!canDispatch"
-              @click="submitDispatch"
-            >
-              发布项目
-            </el-button>
-          </div>
-        </div>
-      </template>
-    </AppFormDialog>
+    <!-- Phase 324：「项目下发」弹窗已下线（统一走学年任务） -->
 
     <!--
       Phase 226：发布学年档案任务。
@@ -595,29 +905,87 @@ defineExpose({ reload, emitDotState })
             controls-position="right"
             @change="refreshAnnualPreview()"
           />
-          <span class="annual-tip">按学年起始年（2026 = 2026-2027 学年）</span>
         </el-form-item>
-        <el-form-item label="下发教研室">
+        <!-- Phase 301：下发对象 = 院系本身 + 各教研室（同一个下拉里选） -->
+        <el-form-item label="下发对象">
           <el-select
-            v-model="annualDeptIds"
+            v-model="annualTargetIds"
             multiple
             collapse-tags
             collapse-tags-tooltip
-            placeholder="默认本院全部教研室"
+            placeholder="默认本院全部（院系 + 各教研室）"
             style="width: 100%"
             @change="refreshAnnualPreview()"
           >
             <el-option
-              v-for="item in rooms"
+              v-for="item in annualTargetOptions"
               :key="`annual-${item.id}`"
               :label="item.name"
               :value="item.id"
-            />
+            >
+              <span>{{ item.name }}</span>
+              <el-tag v-if="item.isCollege" size="small" type="info" style="margin-left: 8px">院系</el-tag>
+              <el-tag
+                v-else-if="item.isFunctional"
+                size="small"
+                type="warning"
+                style="margin-left: 8px"
+              >
+                职能部门
+              </el-tag>
+            </el-option>
           </el-select>
         </el-form-item>
-        <el-form-item label="院系本身">
-          <el-switch v-model="annualIncludeCollege" @change="refreshAnnualPreview()" />
-          <span class="annual-tip">额外为院系节点铺一套（负责人 = 发布人）</span>
+        <!-- Phase 277：逐教研室选栏目 —— 有的室做全部，有的室只做一部分 -->
+        <el-form-item label="栏目范围">
+          <div class="annual-scope">
+            <!-- Phase 341：一键套「教研室模版」（排除院系通用表，见 ROOM_TEMPLATE_EXCLUDED_TABLES） -->
+            <div class="annual-scope-toolbar">
+              <el-tooltip
+                placement="top"
+                :content="`勾选除 ${ROOM_TEMPLATE_EXCLUDED_TABLES.join('、')} 号表之外的全部表格`"
+              >
+                <el-button size="small" plain type="primary" @click="applyRoomTemplate">
+                  教研室模版
+                </el-button>
+              </el-tooltip>
+            </div>
+            <div
+              v-for="room in annualSelectedRooms"
+              :key="`scope-${room.id}`"
+              class="annual-scope-row"
+            >
+              <span class="annual-scope-name">{{ room.name }}</span>
+              <el-switch
+                :model-value="scopeOf(room.id).all"
+                active-text="全部"
+                inactive-text="自定义"
+                @change="onToggleAllScopes(room.id, Boolean($event))"
+              />
+              <el-select
+                v-if="!scopeOf(room.id).all"
+                v-model="scopeOf(room.id).ids"
+                multiple
+                filterable
+                collapse-tags
+                collapse-tags-tooltip
+                placeholder="选择这个室要做的栏目"
+                class="annual-scope-select"
+                @change="refreshAnnualPreview()"
+              >
+                <el-option
+                  v-for="category in annualCategories"
+                  :key="`cat-${category.id}`"
+                  :label="`${category.code ?? ''} ${category.name ?? ''}`.trim()"
+                  :value="category.id"
+                />
+              </el-select>
+              <span v-else class="annual-tip">
+                全部 {{ annualCategories.length || 81 }} 项
+              </span>
+            </div>
+            <span v-if="!annualSelectedRooms.length" class="annual-tip">先选要下发的教研室</span>
+          </div>
         </el-form-item>
       </el-form>
 
@@ -627,17 +995,12 @@ defineExpose({ reload, emitDotState })
         :closable="false"
         show-icon
         :title="`${annualPreview.year} 学年：共 ${annualPreview.total} 项 · 已有 ${annualPreview.existing} · 本次新建 ${annualPreview.missing}`"
-      >
-        <p class="annual-tip">
-          新建的是**草稿**档案，教研室那套的负责人默认是该室主任，随后由主任在档案中心逐项分给老师；
-          已有档案一律跳过，不覆盖已分配的负责人与已填内容。
-        </p>
-      </el-alert>
+      />
       <el-skeleton v-else :rows="3" animated />
 
       <el-table
         v-if="annualPreview"
-        :data="annualPreview.targets"
+        :data="annualPreviewPageRows"
         size="small"
         class="annual-table"
         max-height="240"
@@ -656,16 +1019,21 @@ defineExpose({ reload, emitDotState })
           </template>
         </el-table-column>
       </el-table>
+      <TablePager
+        v-if="annualPreview"
+        v-model:page="annualPreviewPage"
+        :total="annualPreview.targets.length"
+      />
 
       <template #footer>
         <el-button @click="annualVisible = false">取消</el-button>
         <el-button
           type="primary"
           :loading="annualPublishing || annualLoading"
-          :disabled="!annualPreview || annualPreview.missing === 0"
+          :disabled="!annualPreview"
           @click="submitAnnualTask()"
         >
-          {{ annualPreview && annualPreview.missing === 0 ? '已齐全，无需发布' : '发布任务' }}
+          {{ annualPreview && annualPreview.missing === 0 ? '指定给所选部门' : '发布任务' }}
         </el-button>
       </template>
     </AppFormDialog>
@@ -673,6 +1041,91 @@ defineExpose({ reload, emitDotState })
 </template>
 
 <style scoped>
+/* Phase 323：部门汇总的展开行 */
+.dept-detail {
+  padding: 8px 12px;
+  background: var(--el-fill-color-lighter);
+}
+
+.dept-detail-empty {
+  margin: 0;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
+/* Phase 309：本学年已添加档案 */
+.year-archives {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+
+.year-archives-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 8px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+/* Phase 306：发布结果统计表 */
+.annual-result {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px dashed var(--el-border-color-lighter);
+}
+
+.annual-result-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.annual-result-title {
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+}
+
+.annual-result .is-created {
+  color: var(--el-color-primary);
+  font-weight: 600;
+}
+
+/* Phase 277：逐教研室栏目范围 */
+.annual-scope {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  width: 100%;
+}
+
+.annual-scope-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* Phase 341：「教研室模版」按钮独占一行，不挤在某个教研室那一行里 */
+.annual-scope-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.annual-scope-name {
+  width: 140px;
+  font-size: 13px;
+  color: var(--el-text-color-regular);
+  flex-shrink: 0;
+}
+
+.annual-scope-select {
+  flex: 1;
+  min-width: 0;
+}
+
 .dispatch-form {
   max-width: 760px;
 }
@@ -735,5 +1188,12 @@ defineExpose({ reload, emitDotState })
 
 .annual-table {
   margin-top: 10px;
+}
+
+/* Phase 348：部门总表搜索条 */
+.dept-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
 }
 </style>

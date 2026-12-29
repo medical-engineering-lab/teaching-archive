@@ -40,7 +40,10 @@ from scripts.seed_forms import SEED_FORM_FIELDS, form_type_for
 #: 用户点名的 9 张表（裁决顺序：先 1×1 框，再矩阵类）
 BOX_FORMS = ("38", "40", "78", "42", "43")
 MATRIX_FORMS = ("11", "19")
-CELL_FORMS = ("79-1", "79-2")
+# Phase 258（2026-12-02 用户口径）：79-1/79-2 已从 composite 转成 repeating，
+# 它们那批「按播种 key 写的单元格绑定」从没命中过库里的 col2…col7，已整体删除 ——
+# 归档 PDF 改走**合成版式**（表头 + 数据行），与其余重复表一致。所以这里不再有 CELL_FORMS。
+CELL_FORMS: tuple[str, ...] = ()
 BATCH5_FORMS = (*BOX_FORMS, *MATRIX_FORMS, *CELL_FORMS)
 
 NOW = datetime(2026, 10, 22, 10, 0, 0)
@@ -166,16 +169,11 @@ def test_binding_truth_source_covers_the_nine_forms() -> None:
         "stats_persons": {"table_index": 0, "row": 2, "column": 1, "mode": MODE_MATRIX},
         "stats_hours": {"table_index": 1, "row": 2, "column": 1, "mode": MODE_MATRIX},
     }
-    for form_no, keys in (
-        ("79-1", ("name", "leader", "period", "level", "remark")),
-        ("79-2", ("name", "author", "rank", "time", "level")),
-    ):
-        bindings = field_bindings(form_no)
-        assert tuple(bindings) == keys
-        assert all(
-            binding == {"table_index": 0, "row": 1, "column": column, "mode": MODE_REPLACE}
-            for column, binding in enumerate(bindings.values(), start=1)
-        )
+    # Phase 258：79-1/79-2 转 repeating 后**不应再有单元格绑定**（改走合成版式）。
+    # 之前那批按播种 key（name/leader/…）写的绑定从没命中过库里的 col2…col7，
+    # 留着只会让 `fill_template_by_bindings` 把空格子当"填成功"。
+    for form_no in ("79-1", "79-2"):
+        assert field_bindings(form_no) == {}
 
 
 def test_field_bindings_keys_exist_in_seed() -> None:
@@ -279,17 +277,6 @@ def test_matrix_two_tables_each_get_their_own_field(jobs, templates) -> None:
                 f"表{index} 列{column} 应为 {expected!r}，实际 {table.cell(2, column).text!r}"
             )
         assert "正高职" in table.cell(0, 1).text
-
-
-def test_cell_form_content_lands_in_first_data_row(jobs, templates) -> None:
-    """表 79-1/79-2：5 个字段落到表体第一行的 1..5 列，序号列保持原样。"""
-    for form_no in CELL_FORMS:
-        doc = Document(io.BytesIO(build_filled(jobs, templates, form_no, filled_content(form_no))))
-        table = doc.tables[0]
-        first = [table.cell(1, column).text for column in range(6)]
-        assert first[0] == "", "序号列不该被写字段内容"
-        assert all("〈" in text for text in first[1:]), f"表{form_no} 数据列没落齐：{first}"
-        assert table.cell(0, 1).text.strip() != "", "表头被清掉了"
 
 
 @pytest.mark.parametrize("form_no", BATCH5_FORMS)

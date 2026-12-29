@@ -4,6 +4,17 @@
 #   wsl -u root -d Ubuntu-20.04 -- bash /mnt/h/档案/scripts/start_all.sh
 set -uo pipefail
 STORE=/mnt/h/档案
+# Phase 251：先把 PATH 里的 /mnt/* 剔掉再起服务 —— 否则 LibreOffice 的 javaldx 会顺着
+# Windows PATH 找 JRE，一次 60 秒（详见 scripts/lib/clean_path.sh 头注释）
+# shellcheck source=lib/clean_path.sh
+source "$STORE/scripts/lib/clean_path.sh"
+_PATH_BEFORE=$(printf '%s' "$PATH" | tr ':' '\n' | grep -c . || true)
+tams_clean_path
+_PATH_AFTER=$(printf '%s' "$PATH" | tr ':' '\n' | grep -c . || true)
+echo "==> PATH 已剔除 Windows 挂载点（$PATH，${_PATH_BEFORE} → ${_PATH_AFTER} 条）"
+if printf '%s' "$PATH" | tr ':' '\n' | grep -q '^/mnt/'; then
+  echo "    ⚠️ 仍残留 /mnt 条目 —— LibreOffice javaldx 会变慢，检查 clean_path.sh"
+fi
 source "$STORE/.wsl_env"
 export PYTHONPATH="$STORE/backend"
 export DATABASE_URL="postgresql+asyncpg://tams:${TAMS_PG_PASSWORD}@127.0.0.1:5432/tams"
@@ -42,14 +53,14 @@ echo "==> celery worker(solo) + beat"
 nohup /opt/tams/venv/bin/celery -A app.core.celery_app.celery_app worker --loglevel=INFO --pool=solo -Q document.default,document.office,document.image,document.cleanup > /opt/tams/worker.log 2>&1 &
 nohup /opt/tams/venv/bin/celery -A app.core.celery_app.celery_app beat --loglevel=INFO > /opt/tams/beat.log 2>&1 &
 
-echo "==> nginx (:8080)"
+echo "==> nginx (:8088)"
 nginx -c "$STORE/deployment/wsl-nginx.conf" -p /opt/tams 2> /opt/tams/nginx-start.log || cat /opt/tams/nginx-start.log
 
 sleep 6
 echo "==> HEALTH"
 echo -n "8000 /health: "; curl -sS -m 5 http://127.0.0.1:8000/health; echo
 echo -n "system health: "; curl -sS -m 5 http://127.0.0.1:8000/api/v1/system/health; echo
-echo -n "8080 /health: "; curl -sS -m 5 http://127.0.0.1:8080/health; echo
+echo -n "8088 /health: "; curl -sS -m 5 http://127.0.0.1:8088/health; echo
 echo "==> ADMIN: admin / $(cat "$STORE/.wsl_admin" 2>/dev/null)"
 echo "==> 保持 WSL 会话存活中（勿关闭此后台任务）..."
 exec tail -f /dev/null

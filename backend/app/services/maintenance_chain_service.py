@@ -32,6 +32,7 @@ from app.models.enums import (
     ArchiveMemberRole,
     ArchiveStatus,
     ArchiveType,
+    DataScope,
     NotificationLevel,
     NotificationType,
     OperationType,
@@ -1697,7 +1698,10 @@ def merge_rows_by_item(
 async def list_member_project_materials(
     session: AsyncSession,
     *,
-    user_id: int,
+    user_id: int | None = None,
+    scope_college_id: int | None = None,
+    scope_all: bool = False,
+    archive_scope: str | None = None,
     status: str | None = None,
     year: int | None = None,
     term: int | None = None,
@@ -1733,7 +1737,8 @@ async def list_member_project_materials(
         .join(
             ArchiveMember,
             (ArchiveMember.archive_id == MaintenanceItem.archive_id)
-            & (ArchiveMember.user_id == int(user_id)),
+            & (ArchiveMember.user_id == int(user_id or 0)),
+            isouter=True,
         )
         .where(
             MaintenanceItem.archive_id.is_not(None),
@@ -1741,13 +1746,26 @@ async def list_member_project_materials(
             MaintenanceItem.status != "cancelled",
             Archive.archive_type == str(ArchiveType.PROJECT),
             Archive.deleted_at.is_(None),
-            or_(
-                ArchiveMember.role == str(ArchiveMemberRole.OWNER),
-                MaintenanceItem.user_id == int(user_id),
-            ),
         )
         .order_by(MaintenanceItem.id.desc())
     )
+    # Phase 320：管理员口径 —— 按学院范围直接列**全部项目档案材料**（不要求是成员），
+    # 这样院系管理员能在这里看到分给各职能部门 / 各教研室的档案。
+    if archive_scope == "college":
+        stmt = stmt.where(Archive.department_id == Archive.college_id)
+    elif archive_scope == "department":
+        stmt = stmt.where(Archive.department_id != Archive.college_id)
+    if scope_all:
+        pass
+    elif scope_college_id is not None:
+        stmt = stmt.where(Archive.college_id == int(scope_college_id))
+    else:
+        stmt = stmt.where(
+            or_(
+                ArchiveMember.role == str(ArchiveMemberRole.OWNER),
+                MaintenanceItem.user_id == int(user_id or 0),
+            )
+        )
     if not include_archived:
         stmt = stmt.where(Archive.status != str(ArchiveStatus.ARCHIVED))
     if status and status != "active":
@@ -1757,7 +1775,7 @@ async def list_member_project_materials(
     if term is not None:
         stmt = stmt.where(MaintenanceItem.term == int(term))
     rows = (await session.execute(stmt)).all()
-    return [(r[0], int(r[1]), str(r[2]), r[3]) for r in rows]
+    return [(r[0], int(r[1]), str(r[2] or "OWNER"), r[3]) for r in rows]
 
 
 async def _member_material_rows(
@@ -1889,6 +1907,10 @@ async def list_assignments(
     force_user_id: int | None = None,
     maintenance_only: bool = False,
     include_archived: bool = False,
+    include_all_users: bool = False,
+    archive_scope: str | None = None,
+    member_scope_college_id: int | None = None,
+    member_scope_all: bool = False,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> dict[str, Any]:
@@ -1919,6 +1941,10 @@ async def list_assignments(
         conditions.append(MaintenanceItem.college_id == int(scope_id or 0))
     if force_user_id:
         conditions = [MaintenanceAssignment.user_id == int(force_user_id)]
+    elif include_all_users:
+        # Phase 320（用户口径「院系管理员应该可以看到所有院系档案+教研室档案」）：
+        # 管理员看**本院全部**维护行，不再只看"教研室管理员的配置行"。
+        conditions = []
     else:
         if scope_kind == "college":
             # 学院端配置页只管**本院教研室管理员**：默认且强制该角色，不靠前端传参
@@ -1997,21 +2023,36 @@ async def list_assignments(
     )
     if not include_archived:
         base = base.where(visible_condition)
+    if archive_scope == "college":
+        base = base.where(Archive.department_id == Archive.college_id)
+    elif archive_scope == "department":
+        base = base.where(Archive.department_id != Archive.college_id)
     offset, limit = _paginate(page, page_size)
     # Phase 92 §I.3（候选 A）：「我维护的档案」通道（`force_user_id`）除派发行外，还要
     # 并入「我是成员的项目档案下、未派发、未作废的材料」合成行。
-    member_rows = (
-        await list_member_project_materials(
+    if force_user_id:
+        member_rows = await list_member_project_materials(
             session,
             user_id=int(force_user_id),
             status=status,
             year=year,
             term=term,
             include_archived=include_archived,
+            archive_scope=archive_scope,
         )
-        if force_user_id
-        else []
-    )
+    elif member_scope_all or member_scope_college_id is not None:
+        member_rows = await list_member_project_materials(
+            session,
+            scope_all=member_scope_all,
+            scope_college_id=None if member_scope_all else int(member_scope_college_id or 0),
+            status=status,
+            year=year,
+            term=term,
+            include_archived=include_archived,
+            archive_scope=archive_scope,
+        )
+    else:
+        member_rows = []
     if member_rows:
         # 有合成行 → 必须取全量派发行，才能与合成行在 Python 侧统一分页（本通道 = 单人，量可控）
         rows = (
@@ -3348,6 +3389,8 @@ def _item_read(
         entry_code=label.get("entry_code"),
         # Phase 47：项目档案补充展示字段（维护档案为 None，前端按类型决定是否显示）
         project_name=(archive_names or {}).get(int(item.archive_id or 0)),
+        # 2026-12-23：材料标题（如「佐证材料」）—— 前端「我的档案」据此识别佐证行
+        title=getattr(item, "title", None),
         member_role=meta.get("member_role"),
         owner_name=meta.get("owner_name"),
         initiator_id=initiator.get("initiator_id"),
@@ -6820,9 +6863,18 @@ async def configure_project(
     - **幂等**：`assignment_exists(department_task_id=None, …)` 命中即**跳过**，重复保存不重复生成。
     """
     archive = await _get_project_archive(session, principal=principal, archive_id=archive_id)
-    if archive.status in (ArchiveStatus.SUBMITTED, ArchiveStatus.ARCHIVED, ArchiveStatus.REJECTED):
+    # Phase 269（2026-12-03 用户报的问题）：「撤销了项目也能正常配表、配人」——
+    # 原来这里只挡 submitted / archived / rejected，**漏了 void**：
+    # 撤销（`cancel_project` → `revoke_archive` → status=void）之后，
+    # 教研室仍然能调 PATCH/POST config 改模式、换人、加维护项，等于撤销形同虚设。
+    if archive.status in (
+        ArchiveStatus.SUBMITTED,
+        ArchiveStatus.ARCHIVED,
+        ArchiveStatus.REJECTED,
+        ArchiveStatus.VOID,
+    ):
         raise bad_request(
-            f"当前状态（{archive.status}）不再允许改配置（退回后由负责人重新开放）",
+            f"当前状态（{archive.status}）不再允许改配置（已撤销的项目只能查看；退回后由负责人重新开放）",
             ErrorCode.INVALID_PARAMETER,
         )
 
@@ -7868,13 +7920,35 @@ async def list_self_assignments(
     year: int | None = None,
     term: int | None = None,
     include_archived: bool = False,
+    archive_scope: str | None = None,
     page: int = 1,
     page_size: int = DEFAULT_PAGE_SIZE,
 ) -> dict[str, Any]:
     """「维护档案」列表：服务端强制 `user_id = 本人`。
 
+    `archive_scope`（Phase 322）：`college` 只看院系档案（`department_id == college_id`）、
+    `department` 只看教研室档案；不传 = 全部。
+
     Phase 239：`include_archived` 由该页的四张状态卡决定（要看到「已归档」那一桶）。
     """
+    # Phase 320（用户口径「院系管理员应该可以看到所有院系档案+教研室档案」）：
+    # 学院管理员 / 超管走**学院范围**通道（不要求"我是成员"、不限负责人），
+    # 这样分给各职能部门 / 各教研室的档案也能看到；教师与教研室主任仍只看"我维护的"。
+    if principal.data_scope in (DataScope.COLLEGE, DataScope.ALL) or principal.is_super:
+        return await list_assignments(
+            session,
+            principal=principal,
+            status=status,
+            year=year,
+            term=term,
+            force_user_id=None,
+            include_archived=include_archived,
+            member_scope_all=principal.is_super or principal.college_id is None,
+            member_scope_college_id=None if principal.is_super else principal.college_id,
+            archive_scope=archive_scope,
+            page=page,
+            page_size=page_size,
+        )
     return await list_assignments(
         session,
         principal=principal,
@@ -7883,6 +7957,7 @@ async def list_self_assignments(
         term=term,
         force_user_id=int(principal.user_id),
         include_archived=include_archived,
+        archive_scope=archive_scope,
         page=page,
         page_size=page_size,
     )

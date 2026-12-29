@@ -79,6 +79,24 @@ PERMISSIONS: list[tuple[str, str, str, str, str]] = [
         "review",
         "审核手工上传档案的归档提交（通过/退回）；需 review_grant(ARCHIVE) 授权",
     ),
+    # Phase 346（2026-12-09 用户口径）：新增「档案检查」角色 ——
+    # 「审查院系和教研室档案打分，并对打分结果进行统计，评价结果为：完整规范A，较完整B，不完整C，无D」。
+    # 打分是**独立于审核链**的质量评价：审核决定「能不能归档」，检查决定「做得怎么样」，
+    # 两者互不影响状态机，所以单独一个能力位，不复用 archive:review。
+    (
+        "archive:check",
+        "档案检查打分",
+        "archive",
+        "check",
+        "对院系档案 / 教研室档案打分定级（A 完整规范 / B 较完整 / C 不完整 / D 无）",
+    ),
+    (
+        "archive:check:statistics",
+        "档案检查统计",
+        "archive",
+        "check:statistics",
+        "查看档案检查的打分统计（按等级、按教研室、按学年）",
+    ),
     # Phase 32：教师端「能收到通知，但没有通知中心」—— 仅声明查看我的通知的能力位，
     # 不新增通知接口 / 通知中心页面 / 通知菜单；教师通知只在工作台卡片里出现。
     ("notification:view", "查看我的通知", "notification", "view", "查看工作台「我的通知」最近条目（无通知中心）"),
@@ -250,6 +268,16 @@ PERMISSIONS: list[tuple[str, str, str, str, str]] = [
 ROLES: list[tuple[str, str, DataScope, str]] = [
     ("SUPER_ADMIN", "超级管理员", DataScope.ALL, "拥有全部权限，可永久删除与系统配置"),
     ("COLLEGE_ADMIN", "学院管理员", DataScope.COLLEGE, "管理本学院组织、人员、任务、档案与统计"),
+    (
+        # Phase 346（2026-12-09 用户口径）：档案检查是**只读 + 打分**的职能岗，
+        # 数据范围取 COLLEGE（要看全院的院系档案和各教研室档案），但**不给任何写档案的能力位**
+        # —— 只能写自己的评分记录（见 `archive_check_score`）。
+        "ARCHIVE_INSPECTOR",
+        "档案检查",
+        DataScope.COLLEGE,
+        "审查本院院系档案与教研室档案并打分定级（A 完整规范 / B 较完整 / C 不完整 / D 无），"
+        "输出打分统计；不改档案内容、不进审核链",
+    ),
     ("DEPARTMENT_ADMIN", "教研室管理员", DataScope.DEPARTMENT, "管理本教研室人员、任务、档案与统计"),
     (
         "TEACHER",
@@ -327,6 +355,14 @@ _COLLEGE_ADMIN_PERMISSIONS = [
     "maintenance:view_department",
     "statistics:view",
     "statistics:export",
+    # Phase 346（2026-12-09）：档案检查打分与统计。
+    # 为什么学院管理员也有：本机现网唯一的管理账号就是学院管理员（贾哲 / 079059），
+    # 而"院里谁来做检查"往往不单设岗位、由院系管理员兼；把打分能力收窄到只有
+    # ARCHIVE_INSPECTOR，会出现"没人能给本院档案打分"的死角。
+    # 注意只给**打分与统计**，档案本身的写权限沿用上面的 archive:update 那套，
+    # 检查结论仍然只落 `archive_check_score`，不改档案状态。
+    "archive:check",
+    "archive:check:statistics",
 ]
 
 _DEPARTMENT_ADMIN_PERMISSIONS = [
@@ -334,6 +370,10 @@ _DEPARTMENT_ADMIN_PERMISSIONS = [
     "user:view",
     "user:create",
     "user:update",
+    # Phase 257（2026-12-02 用户裁决）：教研室主任也要能删人 ——
+    # 「人员管理应该删除人员的操作」。删除仍是**软删除 + 多道守卫**（`user_service.delete_user`）：
+    # 只能删本教研室的人、不能删自己、不能删权限更高的人、名下有未完成任务/未归档档案时直接 409。
+    "user:delete",
     "user:import",
     # Phase 186：教研管理员导出本教研室人员清单（5 列，不含归属）。
     # 之前只有 user:import 没有 user:export，前端按钮却无条件显示，
@@ -418,9 +458,22 @@ _TEACHER_PERMISSIONS = [
 
 ALL_PERMISSION_CODES = [item[0] for item in PERMISSIONS]
 
+# Phase 346：档案检查员 —— **只读 + 打分**，一条写档案的能力位都不给。
+# 为什么连 `archive:update` 都不给：检查的独立性靠「改不了被检查对象」保证；
+# 要改档案得走学院管理员 / 教研室主任那条链路，检查员只在 `archive_check_score` 上落一条记录。
+_ARCHIVE_INSPECTOR_PERMISSIONS = [
+    "department:view",          # 需要看组织树才能按院系 / 教研室筛选与汇总
+    "archive:view",
+    "archive:preview",
+    "archive:download",
+    "archive:check",
+    "archive:check:statistics",
+]
+
 ROLE_PERMISSIONS: dict[str, list[str]] = {
     "SUPER_ADMIN": ALL_PERMISSION_CODES,
     "COLLEGE_ADMIN": _COLLEGE_ADMIN_PERMISSIONS,
+    "ARCHIVE_INSPECTOR": _ARCHIVE_INSPECTOR_PERMISSIONS,
     "DEPARTMENT_ADMIN": _DEPARTMENT_ADMIN_PERMISSIONS,
     "TEACHER": _TEACHER_PERMISSIONS,
 }

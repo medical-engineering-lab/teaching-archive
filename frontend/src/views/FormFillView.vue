@@ -8,7 +8,7 @@
  * **Phase 129（DR-008）**：归档件改为「**按当前内容渲染的视图**」——
  * 「预览 / 下载」由后端**即时渲染**（Redis 缓存 + 并发闸），**提交与审核都不再产生
  * PDF 文件**；本页只提供预览 / 下载，不再有「生成归档 PDF」按钮。
- * 存量固定快照成果经「查看历史成果」按需展开（默认不显示）。
+ * 存量固定快照成果**默认与当前内容一起列出**（Phase 254：原来的「查看历史成果」开关已去掉）。
  *
  * **Phase 154 §2.2**：附件区块整体下线 —— 本页只填报表格字段。
  *
@@ -19,15 +19,20 @@ import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { onBeforeRouteLeave, useRoute, useRouter } from 'vue-router'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import FormRenderer from '@/components/FormRenderer.vue'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
 import {
   downloadFormPdf,
   downloadFormPdfRendered,
   fetchFormPdfBlob,
   getFormInstance,
+  importPdfRows,
+  importWordRows,
   listFormPdfs,
   saveFormDraft,
   type FormInstance,
   type FormPdfViewRecord,
+  type WordImportResult,
 } from '@/api/forms'
 import { submitTaskItem } from '@/api/admin'
 // Phase 73 补丁：维护档案的「提交」直接打材料维度接口（entry_id 由实例下发）
@@ -54,8 +59,8 @@ const loading = ref(false)
 const saving = ref(false)
 // Phase 129：归档件按**当前内容**即时渲染 → 预览 / 下载各自 loading + 防连点
 const previewing = ref(false)
-const downloadingCurrent = ref(false)
-const includeHistory = ref(false)
+/** Phase 254：历史成果**默认一起显示**（原来的「查看历史成果」开关已去掉）。 */
+const includeHistory = ref(true)
 const instance = ref<FormInstance | null>(null)
 const formRendererRef = ref<{ flushRichFields?: () => void } | null>(null)
 const content = ref<Record<string, unknown>>({})
@@ -265,6 +270,104 @@ async function load(): Promise<void> {
   }
 }
 
+/* ------------------------- 上传 Word / PDF 导入（2026-12-21 / 2026-12-22） ------------------------- */
+const wordInputRef = ref<HTMLInputElement | null>(null)
+const pdfInputRef = ref<HTMLInputElement | null>(null)
+const importingWord = ref(false)
+const importingPdf = ref(false)
+const wordImportVisible = ref(false)
+const wordImportResult = ref<WordImportResult | null>(null)
+const importSource = ref<'word' | 'pdf'>('word')
+const importDialogTitle = computed(() =>
+  importSource.value === 'pdf' ? '从 PDF 导入' : '从 Word 导入',
+)
+const importSourceLabel = computed(() => (importSource.value === 'pdf' ? 'PDF' : 'Word'))
+
+/** 行表（重复表 / 学期表）才支持整表导入。 */
+const isRowTableForm = computed(() => {
+  const type = instance.value?.form.form_type
+  return type === 'repeating' || type === 'semester_table'
+})
+/** 仅可编辑的行表显示「上传 Word / PDF 导入」。 */
+const canImportWord = computed(
+  () => !readonlyView.value && instance.value?.editable === true && isRowTableForm.value,
+)
+const currentRowCount = computed(() => {
+  const rows = content.value.rows
+  return Array.isArray(rows) ? rows.length : 0
+})
+
+function pickWordFile(): void {
+  wordInputRef.value?.click()
+}
+
+function pickPdfFile(): void {
+  pdfInputRef.value?.click()
+}
+
+/**
+ * 选文件 → 后端解析（只解析不写库）→ 弹确认框。
+ * 后端返回的 rows 由 `applyWordImport` 并入 `content.rows`，之后仍走「保存」流程。
+ */
+async function onWordFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const id = instance.value?.id
+  if (!file || !id) return
+  if (!file.name.toLowerCase().endsWith('.docx')) {
+    ElMessage.warning('.doc 请先在 Word 中「另存为」.docx 再上传')
+    return
+  }
+  importSource.value = 'word'
+  importingWord.value = true
+  try {
+    wordImportResult.value = await importWordRows(id, file)
+    wordImportVisible.value = true
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : 'Word 解析失败')
+  } finally {
+    importingWord.value = false
+  }
+}
+
+/** 选 PDF → 后端解析（只解析不写库）→ 弹确认框；与 Word 共用确认与合并逻辑。 */
+async function onPdfFileChange(event: Event): Promise<void> {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  const id = instance.value?.id
+  if (!file || !id) return
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    ElMessage.warning('请选择 .pdf 文件')
+    return
+  }
+  importSource.value = 'pdf'
+  importingPdf.value = true
+  try {
+    wordImportResult.value = await importPdfRows(id, file)
+    wordImportVisible.value = true
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : 'PDF 解析失败')
+  } finally {
+    importingPdf.value = false
+  }
+}
+
+/** 把解析结果并入表格：`replace` 覆盖现有行，`append` 追加到末尾。 */
+function applyWordImport(mode: 'append' | 'replace'): void {
+  const result = wordImportResult.value
+  if (!result) return
+  const existing = Array.isArray(content.value.rows)
+    ? (content.value.rows as Record<string, unknown>[])
+    : []
+  const nextRows = mode === 'append' ? [...existing, ...result.rows] : [...result.rows]
+  content.value = { ...content.value, rows: nextRows }
+  wordImportVisible.value = false
+  wordImportResult.value = null
+  ElMessage.success(`已导入 ${result.total} 行，请点击保存`)
+}
+
 /** 读取当前材料详情，供后端能力位判删除入口。 */
 async function loadMaterialDetail(): Promise<void> {
   const entryId = instance.value?.entry_id
@@ -325,16 +428,21 @@ async function reloadPdfs(): Promise<void> {
   }
 }
 
+/* 归档 PDF 表分页（Phase 264）：超过 20 条（含历史成果）才出现。 */
+const pdfsPage = ref(1)
+const { pageSize: pdfPageSize } = useTablePageSize()
+const pagePdfs = computed(() => slicePage(pdfs.value, pdfsPage.value, pdfPageSize.value))
+watch(
+  () => pdfs.value.length,
+  (total) => {
+    pdfsPage.value = clampPage(pdfsPage.value, total, pdfPageSize.value)
+  },
+)
+
 /** 当前内容视图项（虚拟）—— 下载文件名取它。 */
 const currentPdfFileName = computed(
   () => pdfs.value.find((row) => row.virtual)?.file_name || '归档件.pdf',
 )
-
-/** Phase 129：「历史成果」开关（存量 149 条默认不显示，可查）。 */
-async function toggleHistory(): Promise<void> {
-  includeHistory.value = !includeHistory.value
-  await reloadPdfs()
-}
 
 /**
  * 预览归档件（Phase 129 → **Phase 156**）：后端**按当前内容即时渲染**（首次约 5s，
@@ -343,7 +451,7 @@ async function toggleHistory(): Promise<void> {
  * `previewing` 只防连点（重复点会叠出多条 soffice 渲染），渲染进度由弹窗 loading 表达。
  */
 async function onPreviewPdf(): Promise<void> {
-  if (previewing.value || downloadingCurrent.value) return
+  if (previewing.value) return
   previewing.value = true
   try {
     // `await`：`previewing` 在 finally 复位，若 `void` 掉则取数期间防连点失效
@@ -356,19 +464,6 @@ async function onPreviewPdf(): Promise<void> {
     notifyError(err instanceof Error ? err.message : '预览归档 PDF 失败')
   } finally {
     previewing.value = false
-  }
-}
-
-/** 下载**当前内容**的归档件（即时渲染后落盘）。防连点。 */
-async function onDownloadCurrentPdf(): Promise<void> {
-  if (previewing.value || downloadingCurrent.value) return
-  downloadingCurrent.value = true
-  try {
-    await downloadFormPdfRendered(instanceId.value, currentPdfFileName.value)
-  } catch (err) {
-    notifyError(err instanceof Error ? err.message : '下载失败')
-  } finally {
-    downloadingCurrent.value = false
   }
 }
 
@@ -583,6 +678,42 @@ watch(instanceId, () => {
         </div>
       </template>
 
+      <!-- 2026-12-21：重复表整表导入 —— 上传 .docx / .pdf，后端按表头匹配字段 label 解析行数据 -->
+      <div v-if="canImportWord" class="word-import-bar">
+        <el-button
+          size="small"
+          plain
+          type="primary"
+          :loading="importingWord"
+          @click="pickWordFile"
+        >
+          上传 Word 导入
+        </el-button>
+        <el-button
+          size="small"
+          plain
+          type="primary"
+          :loading="importingPdf"
+          @click="pickPdfFile"
+        >
+          上传 PDF 导入
+        </el-button>
+        <input
+          ref="wordInputRef"
+          type="file"
+          accept=".docx"
+          class="word-import-input"
+          @change="onWordFileChange"
+        />
+        <input
+          ref="pdfInputRef"
+          type="file"
+          accept=".pdf,application/pdf"
+          class="word-import-input"
+          @change="onPdfFileChange"
+        />
+      </div>
+
       <FormRenderer
         ref="formRendererRef"
         v-model="content"
@@ -606,7 +737,17 @@ watch(instanceId, () => {
       >
         删除这份材料
       </el-button>
+      <!-- 状态类提示（已保存 / 未保存 / 只读原因）留在左侧；按钮一律靠右（Phase 254） -->
+      <span v-if="lastSavedAt" class="hint">已保存于 {{ lastSavedAt }}</span>
+      <span v-if="isDirty" class="dirty-mark">● 有未保存的修改（Ctrl+S 保存）</span>
+      <span v-if="!instance.editable" class="hint">
+        <!-- Phase 71：只读原因由后端下发（readonly_reason），前端只渲染不推断 -->
+        {{ readonlyHint(instance.readonly_reason) ?? '当前状态不允许编辑。' }}
+      </span>
+      <span class="actions-spacer" />
       <template v-if="archiveEditId">
+        <!-- Phase 254：灰色解释句已删（用户口径「灰色的解释性文字都去掉」）——
+             口径不变：填报页只落草稿，提交 / 审核 / 废弃都在详情页做。 -->
         <el-button
           type="primary"
           :disabled="!instance.editable || saving"
@@ -615,7 +756,6 @@ watch(instanceId, () => {
         >
           保存并返回
         </el-button>
-        <span class="hint">保存后返回档案详情；提交、审核、废弃均在详情页完成。</span>
       </template>
       <template v-else>
         <el-button
@@ -634,16 +774,7 @@ watch(instanceId, () => {
         >
           {{ submitActionLabel }}
         </el-button>
-        <span v-else class="hint">
-          你只需填报并保存草稿；整份档案由项目负责人最终提交。
-        </span>
       </template>
-      <span v-if="lastSavedAt" class="hint">已保存于 {{ lastSavedAt }}</span>
-      <span v-if="isDirty" class="dirty-mark">● 有未保存的修改（Ctrl+S 保存）</span>
-      <span v-if="!instance.editable" class="hint">
-        <!-- Phase 71：只读原因由后端下发（readonly_reason），前端只渲染不推断 -->
-        {{ readonlyHint(instance.readonly_reason) ?? '当前状态不允许编辑。' }}
-      </span>
     </div>
 
     <!-- Phase 154 §2.2：**「附件」区块已删除** —— 材料二分为「在线表格材料 / 文件材料」，
@@ -653,39 +784,9 @@ watch(instanceId, () => {
       <template #header>
         <div class="head-row">
           <span>归档 PDF</span>
-          <div class="pdf-actions">
-            <el-button
-              type="primary"
-              size="small"
-              :loading="previewing"
-              :disabled="previewing || downloadingCurrent"
-              @click="onPreviewPdf"
-            >
-              {{ previewing ? '正在生成…（首次较慢，之后会快）' : '预览归档 PDF' }}
-            </el-button>
-            <el-button
-              size="small"
-              :loading="downloadingCurrent"
-              :disabled="previewing || downloadingCurrent"
-              @click="onDownloadCurrentPdf"
-            >
-              下载
-            </el-button>
-          </div>
         </div>
       </template>
-      <el-alert
-        type="info"
-        :closable="false"
-        show-icon
-        title="归档件按「当前内容」即时渲染：首次需 soffice 转换（约 5–60 秒），之后命中缓存毫秒返回；内容一变，预览随之变。"
-      />
-      <div class="pdf-history-toggle">
-        <el-button link type="primary" size="small" @click="toggleHistory">
-          {{ includeHistory ? '隐藏历史成果（固定快照）' : '查看历史成果（固定快照）' }}
-        </el-button>
-      </div>
-      <el-table v-if="pdfs.length > 0" :data="pdfs" size="small">
+      <el-table v-if="pdfs.length > 0" :data="pagePdfs" size="small">
         <el-table-column label="来源" width="110">
           <template #default="{ row }">
             <el-tag v-if="row.virtual" type="success" size="small">当前内容</el-tag>
@@ -706,13 +807,58 @@ watch(instanceId, () => {
             {{ row.generated_at ? formatPdfTime(row.generated_at) : '—' }}
           </template>
         </el-table-column>
-        <el-table-column label="操作" width="90" fixed="right">
+        <el-table-column label="操作" width="130" fixed="right">
           <template #default="{ row }">
+            <!-- Phase 254：预览从卡片头挪进「操作」列。只有「当前内容」那行能预览
+                 （它= 按当前内容即时渲染）；历史成果是固定快照，后端只提供下载。 -->
+            <el-button
+              v-if="row.virtual"
+              link
+              type="primary"
+              :loading="previewing"
+              :disabled="previewing"
+              @click="onPreviewPdf"
+            >
+              预览
+            </el-button>
             <el-button link type="primary" @click="onDownloadPdf(row)">下载</el-button>
           </template>
         </el-table-column>
       </el-table>
+      <TablePager v-model:page="pdfsPage" :total="pdfs.length" />
     </el-card>
+
+    <!-- 2026-12-21 / 2026-12-22：Word / PDF 导入确认框（表单类弹窗：禁止点遮罩关闭） -->
+    <el-dialog
+      v-model="wordImportVisible"
+      :title="importDialogTitle"
+      width="520px"
+      :close-on-click-modal="false"
+      append-to-body
+    >
+      <template v-if="wordImportResult">
+        <p class="word-import-line">
+          解析到 <strong>{{ wordImportResult.total }}</strong> 行数据；当前表格已有
+          {{ currentRowCount }} 行。
+        </p>
+        <p class="word-import-line">
+          匹配列：{{ wordImportResult.columns.map((col) => col.label).join('、') }}
+        </p>
+        <p v-if="wordImportResult.unmatched_headers.length" class="word-import-warn">
+          {{ importSourceLabel }} 中未匹配的列：{{ wordImportResult.unmatched_headers.join('、') }}
+        </p>
+        <p v-if="wordImportResult.missing_fields.length" class="word-import-warn">
+          表单中 {{ importSourceLabel }} 未提供的字段：{{
+            wordImportResult.missing_fields.map((item) => item.label).join('、')
+          }}
+        </p>
+      </template>
+      <template #footer>
+        <el-button @click="wordImportVisible = false">取消</el-button>
+        <el-button @click="applyWordImport('append')">追加到末尾</el-button>
+        <el-button type="primary" @click="applyWordImport('replace')">替换现有内容</el-button>
+      </template>
+    </el-dialog>
   </div>
 </template>
 
@@ -723,24 +869,17 @@ watch(instanceId, () => {
   justify-content: space-between;
 }
 
-/* Phase 129：预览 / 下载两个动作并列（各自 loading + 互斥禁用） */
-.pdf-actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.pdf-history-toggle {
-  margin-top: 8px;
-  text-align: right;
-}
-
 .actions {
   margin-top: 16px;
   display: flex;
   align-items: center;
   flex-wrap: wrap;
   gap: 12px;
+}
+
+/* Phase 254：按钮靠右 —— 左侧留状态提示，中间留白把动作推到右边缘 */
+.actions-spacer {
+  flex: 1 1 auto;
 }
 
 .dirty-mark {
@@ -751,5 +890,27 @@ watch(instanceId, () => {
 .hint {
   font-size: 12px;
   color: #909399;
+}
+
+/* 2026-12-21：Word 导入 —— 按钮放在表格上方右侧，input 隐藏由按钮触发 */
+.word-import-bar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 8px;
+}
+
+.word-import-input {
+  display: none;
+}
+
+.word-import-line {
+  margin: 0 0 8px;
+  font-size: 13px;
+}
+
+.word-import-warn {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: #e6a23c;
 }
 </style>

@@ -6,7 +6,7 @@
  *
  * | 层 | 载体 | 现在判什么 | 为什么 |
  * |---|---|---|---|
- * | **硬拦（预检）** | `attachmentUploadError` | 空文件 + > 20MB | 这两个是**代码常量**（稳定） |
+ * | **硬拦（预检）** | `attachmentUploadError` | 空文件 + > 50MB | 这两个是**代码常量**（稳定） |
  * | **软提示** | `el-upload` 的 `accept` | 后端下发的扩展名清单 | 只是选择器前置过滤，**可绕过、不作判据** |
  *
  * **扩展名不再由前端持有编译期快照** —— 它的判据在后端库配置
@@ -25,19 +25,21 @@
  * 判据清点与合一方案见 `docs/phase116-extension-unification.md`。
  */
 
-export const ATTACHMENT_MAX_BYTES = 20 * 1024 * 1024
+// 2026-12-23 用户口径：「修改上传文件大小限制为 50M」—— 与后端 `MAX_ATTACHMENT_BYTES` 同口径。
+export const ATTACHMENT_MAX_BYTES = 50 * 1024 * 1024
 
 /**
  * 上传预检：返回错误信息；`null` 表示通过。
  *
  * @param allowed 扩展名清单（**来自后端下发**，见 `@/utils/uploadPolicy`）。
- *   **不传 = 不判扩展名** —— 于是只判空文件与 20MB（消费侧宽）。
+ *   **不传 = 不判扩展名** —— 于是只判空文件与 50MB（消费侧宽）。
  *   传了就按清单判（含「无后缀」；大小写不敏感）。
  */
 export function attachmentUploadError(
   fileName: string,
   size: number,
   allowed?: readonly string[],
+  maxBytes?: number,
 ): string | null {
   if (allowed) {
     const dot = fileName.lastIndexOf('.')
@@ -47,7 +49,12 @@ export function attachmentUploadError(
     }
   }
   if (size <= 0) return '附件内容为空'
-  if (size > ATTACHMENT_MAX_BYTES) return '附件超过大小上限（20MB）'
+  // 2026-12-23：上限由后端下发的上传策略决定（`GET /uploads/policy` 的 `max_bytes`）：
+  // 材料链 50MB；表29 佐证压缩包 100MB。取不到（不传）→ 回退 50MB 常量（从宽原则见文件头）。
+  const limit = typeof maxBytes === 'number' && maxBytes > 0 ? maxBytes : ATTACHMENT_MAX_BYTES
+  if (size > limit) {
+    return `附件超过大小上限（${Math.round(limit / (1024 * 1024))}MB）`
+  }
   return null
 }
 

@@ -21,10 +21,21 @@ import {
 import { useAuthStore } from '@/stores/auth'
 import { notifyError } from '@/utils/notify'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { filterRowsByKeyword, useClientTableSort } from '@/composables/useTableSort'
+import TablePager from '@/components/TablePager.vue'
 
 const authStore = useAuthStore()
 
 const roles = ref<RoleRow[]>([])
+/** Phase 348：角色表全量排序 + 搜索后再分页切片。 */
+const { onSortChange: onRoleSortChange, sortedRows: sortedRoles } =
+  useClientTableSort<RoleRow>(roles)
+const roleKeyword = ref('')
+const filteredRoles = computed(() =>
+  filterRowsByKeyword(sortedRoles.value, roleKeyword.value, ['name', 'code', 'data_scope']),
+)
+const { page: rolesPage, pageRows: rolePageRows } = usePagedRows(() => filteredRoles.value)
 const permissions = ref<PermissionRow[]>([])
 const loading = ref(false)
 
@@ -244,22 +255,30 @@ onMounted(load)
               </el-button>
             </div>
           </template>
+          <el-input
+            v-model="roleKeyword"
+            clearable
+            size="small"
+            placeholder="搜索角色"
+            style="margin-bottom: 8px"
+          />
           <el-table
             v-loading="loading"
-            :data="roles"
+            :data="rolePageRows"
             size="small"
             highlight-current-row
             :current-row-key="selectedRole?.id"
             row-key="id"
             @current-change="onRoleChange"
+            @sort-change="onRoleSortChange"
           >
-            <el-table-column label="角色" min-width="120">
+            <el-table-column prop="name" label="角色" min-width="120" sortable="custom">
               <template #default="{ row }">
                 <span class="role-name">{{ row.name }}</span>
                 <el-tag v-if="row.is_system" size="small" type="info" class="ml4">内置</el-tag>
               </template>
             </el-table-column>
-            <el-table-column label="范围" width="86">
+            <el-table-column prop="data_scope" label="范围" width="86" sortable="custom">
               <template #default="{ row }">
                 {{ DATA_SCOPE_LABELS[row.data_scope] ?? row.data_scope }}
               </template>
@@ -280,6 +299,7 @@ onMounted(load)
               </template>
             </el-table-column>
           </el-table>
+          <TablePager v-model:page="rolesPage" :total="filteredRoles.length" />
         </el-card>
       </el-col>
 

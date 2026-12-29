@@ -102,6 +102,20 @@ describe('http 拦截器', () => {
     expect(mocks.error).not.toHaveBeenCalled()
   })
 
+  it('40106（被另一终端挤下线）不再刷新、直接结束会话并给出专属提示', async () => {
+    setAccessToken('at-123')
+    const refresher = vi.fn(async () => 'at-new')
+    setTokenRefresher(refresher)
+    const handler = vi.fn()
+    onUnauthorized(handler)
+    rejectWith(401, 40106)
+
+    await expect(http.get('/archives')).rejects.toThrow('该账号已在其他终端登录，请重新登录')
+    expect(refresher).not.toHaveBeenCalled()
+    expect(handler).toHaveBeenCalledOnce()
+    expect(sessionStorage.getItem('tams.access_token')).toBeNull()
+  })
+
   it('非 401 业务错误走 messageForCode 提示且保留令牌', async () => {
     setAccessToken('at-123')
     rejectWith(403, 40301)

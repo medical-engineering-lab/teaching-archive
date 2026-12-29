@@ -106,9 +106,12 @@ def test_alias_map_documents_table14() -> None:
 # Phase 22.3：批量字段配置完整性（账目铁律）
 # --------------------------------------------------------------------------- #
 def test_batch_fields_cover_all_81() -> None:
-    """Phase 22.4 收口：81 目录字段配置 **全部闭合**，无待人工残留。"""
+    """Phase 22.4 收口：目录字段配置 **全部闭合**，无待人工残留。
+
+    2026-12-23：T02 拆成 T02-1/T02-2 → 目录 81→82。
+    """
     catalog = {e["form_no"] for e in catalog_entries()}
-    assert len(catalog) == 81
+    assert len(catalog) == 82
     covered = {no for no in catalog if SEED_FORM_FIELDS.get(no)}
     assert covered == catalog, f"缺字段配置：{sorted(catalog - covered)}"
     # 原「待人工」10 张必须落在精配清单（不靠批量抽取兜底）
@@ -142,12 +145,20 @@ def test_curated_fields_survive_batch_merge() -> None:
     assert SEED_FORM_FIELDS["42"][0]["key"] == "record"
     assert SEED_FORM_FIELDS["43"][0]["key"] == "summary"
     assert SEED_FORM_FIELDS["21-2"][0]["key"] == "project"
-    # 22.A-2~A-5 新精配：23/24/26/28 rich、77 matrix
+    # 22.A-2~A-5 新精配：23/24/26/28 rich
     assert SEED_FORM_FIELDS["23"] is SEED_FORM_FIELDS["24"]
     assert SEED_FORM_FIELDS["26"][2]["field_type"] == "textarea"
     assert SEED_FORM_FIELDS["28"][4]["label"] == "参加人数"
-    assert SEED_FORM_FIELDS["77"][0]["field_type"] == "matrix"
-    assert SEED_FORM_FIELDS["77"][0]["options"]["rows"] == ["册数"]
+    # Phase 262：表 77 按《2025图书目录》重设计成重复表（名称/主编/出版社/出版日期/种类），
+    # 不再是「两张矩阵」——序号由行号生成，不设字段
+    assert [f["key"] for f in SEED_FORM_FIELDS["77"]] == [
+        "seq",  # 序号：界面不填，PDF 印行号（Phase 263b）
+        "name",
+        "editor",
+        "publisher",
+        "publish_date",
+        "category",
+    ]
 
 
 def test_form_type_overrides_updated_by_docx_reality() -> None:
@@ -244,12 +255,12 @@ def test_special_tables_phase228() -> None:
         assert form_type_for(no) == "doc"
     # 21-2 有物理登记表（Phase 188 前因表号缺「表」字被误判为「原文缺表格」）
     assert form_type_for("21-2") == "repeating"
-    # 77 多区块 composite：**只有两张矩阵**（Phase 208：源表只有「图书」「期刊」两张物理表，
-    # 误归属的 `plan`（图书资料建设计划）已下线，它是表 78 的内容）
-    assert form_type_for("77") == "composite"
+    # 77（Phase 262）：源文档是 304 行 × 6 列的图书清单 → 重复表；序号由行号生成。
+    # 「综合型」暂时没有实际表单了（79-1/79-2 也是 Phase 258 并进重复表的），
+    # 但枚举与渲染分支保留，这里不再要求存在 composite 表。
+    assert form_type_for("77") == "repeating"
     kinds = [f["field_type"] for f in SEED_FORM_FIELDS["77"]]
-    assert kinds.count("matrix") == 2 and "textarea" not in kinds
-    assert [f["key"] for f in SEED_FORM_FIELDS["77"]] == ["books", "periodicals"]
+    assert "matrix" not in kinds and len(kinds) == 6
     # Phase 154：attachment 字段已全部退役（原文「附××」改用文件材料上传）
     attachment_forms = sorted(
         no

@@ -22,8 +22,6 @@
  * 维护档案的**默认页签就是本页签**，因此「打开详情即幂等 `ensure` 补建年度记录」
  * 的 Phase 65 口径**不变**（见 `docs/phase66-...` §4.3）。
  */
-import { computed } from 'vue'
-
 import ArchiveEntryContent from '@/components/ArchiveEntryContent.vue'
 import type { ArchiveEntrySummary } from '@/utils/archiveActions'
 
@@ -53,6 +51,9 @@ const props = withDefaults(
      * 「已归档后不再显示未确认」等展示口径（§四.6）。
      */
     archiveStatus?: string | null
+    /** Phase 273：档案归属（判断"院系级"，决定要不要显示「汇总」）。 */
+    collegeId?: number | null
+    departmentId?: number | null
     /**
      * Phase 130 §A5：档案 `review_kind`（`ArchiveDetail.review_kind`）—— 透传给材料清单，
      * 处于 `ARCHIVE_AMEND_DRAFT`（归档后修改中）时顶部提示「本档案有未提交的修改」。
@@ -116,26 +117,21 @@ const emit = defineEmits<{
   'request-amend': []
 }>()
 
-/** Phase 91 §2.7：横幅文案按档案类型 + has_form 分流（不在模板里写三元链）。 */
-const tipTitle = computed(() => {
-  if (props.archiveType === 'PROJECT') {
-    return props.hasForm === false
-      ? '仅文件项目：每位成员交一份文件材料；负责人汇总提交（无审核人时直接归档）。'
-      : '项目档案先由协作人确认，负责人汇总提交；有审核人时进入审核，无审核人时直接归档。'
-  }
-  return '维护档案不走审核：保存即生成内容版本，可随时回退；作废只改状态，不删版本与文件。'
-})
+/**
+ * 2026-12-02（Phase 260 用户裁决）：「去掉灰色的解释文字」——
+ * 原先这里有一条 `el-alert` 横幅（Phase 91 §2.7 的分流文案），已整体下线。
+ *
+ * 口径本身没有变，只是不再占版面：
+ * - 项目档案：协作人各自确认 → 负责人汇总提交 → 有审核人进审核，无审核人直接归档；
+ * - 仅文件项目（`hasForm === false`）：每位成员交一份文件材料，负责人汇总提交；
+ * - 维护档案：不走审核，保存即生成内容版本，可随时回退；作废只改状态。
+ * 需要时读 `resolvePrimaryAction()` 的能力位与抽屉顶部主操作即可，不靠一句话说明。
+ */
 
 </script>
 
 <template>
   <div class="content-tab">
-    <el-alert
-      type="info"
-      :closable="false"
-      :title="tipTitle"
-      class="tip"
-    />
     <ArchiveEntryContent
       :key="archiveId ?? 0"
       :archive-id="archiveId"
@@ -143,6 +139,8 @@ const tipTitle = computed(() => {
       :has-form="hasForm"
       :archive-type="archiveType"
       :archive-status="archiveStatus"
+      :college-id="collegeId ?? null"
+      :department-id="departmentId ?? null"
       :review-kind="reviewKind"
       :can-request-amend="canRequestAmend"
       :responsible-user-id="responsibleUserId"

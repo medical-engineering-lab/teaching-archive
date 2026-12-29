@@ -34,6 +34,8 @@ function source(rel: string): string {
 
 const VIEW = source('./views/ArchivesView.vue')
 const TABS = source('./components/TeacherArchiveTabs.vue')
+// Phase 245：合并 / meta 口径从组件搬到 `utils/myArchives.ts`（工作台与档案中心共用）
+const MERGE = source('./utils/myArchives.ts')
 
 /** 括号配对地取出一个函数声明（含函数体），不靠行号。 */
 function extractFunction(text: string, name: string): string {
@@ -112,35 +114,41 @@ describe('Phase 211 §1 管理端档案中心：第二行只有编号（Phase 22
   })
 })
 
-describe('Phase 211 §2 教师端「档案填报」：同样只剩编号', () => {
-  it('`assignedMeta` 只产出一项编号', () => {
-    const meta = loadMetaFunction(TABS, 'assignedMeta')({
-      archive_no: 'JY-B-JY-BJ-S8-202600-000031',
-      category_name: 'T81 发表科技论文、译文',
-      year: 2026,
-    })
-    expect(meta).toHaveLength(1)
-    expect(meta[0]).toContain('编号：')
+/**
+ * Phase 244（2026-12-01 用户裁决）：教师端四页签合并成「我的档案」，`assignedMeta()` 随
+ * 「档案填报」页签一起下线 —— 卡片 meta 改由 `buildFromArchive()` 现算。
+ *
+ * 本意（第二行只放「认得出是哪一份」的少量信息，不做属性表横排复刻）仍然钉住：
+ * meta 里不许出现「栏目 / 来源」，也不许把学年当成一项铺在卡片上（学年已由分组标题承担）。
+ */
+describe('Phase 244 取代 Phase 211 §2：教师端卡片仍不做属性横排', () => {
+  it('`buildFromArchive` 的 meta 不含「栏目 / 来源」，学年只放在分组上', () => {
+    const body = extractFunction(MERGE, 'buildFromArchive')
+    for (const label of ['栏目：', '来源：', '教研室：']) {
+      expect(body).not.toContain(label)
+    }
+    expect(body).not.toContain('row.year')
   })
 
-  it('栏目与学年不再铺在卡片上', () => {
-    const body = extractFunction(TABS, 'assignedMeta')
+  it('`buildFromItem` 同样不做属性横排（材料兜底行）', () => {
+    const body = extractFunction(MERGE, 'buildFromItem')
     expect(body).not.toContain('栏目：')
-    expect(body).not.toContain('row.year')
+    expect(body).not.toContain('来源：')
   })
 })
 
-describe('Phase 211 §3 标签一个都没删（只砍元信息）', () => {
+describe('Phase 244 取代 Phase 211 §3：标签一个都没删（只砍元信息）', () => {
   it('管理端卡片仍渲染类型标签与状态标签', () => {
     expect(VIEW).toContain(':type-label="archiveTypeText(row.archive_type)"')
     expect(VIEW).toContain('row.assign_status === \'unassigned\' ? \'未分配\' : statusText(')
   })
 
-  it('教师端「档案填报」卡片仍带「项目档案」标签与状态', () => {
-    const start = TABS.indexOf('<el-tab-pane name="assigned">')
-    const block = TABS.slice(start, TABS.indexOf('</el-tab-pane>', start))
-    expect(block).toContain('type-label="项目档案"')
-    expect(block).toContain(':status-text="archiveStatusText(row.status)"')
-    expect(block).toContain(':meta-items="assignedMeta(row)"')
+  it('教师端卡片仍带类型标签（项目/个人档案）与状态', () => {
+    expect(TABS).toContain(':type-label="row.typeLabel"')
+    expect(TABS).toContain(':status-text="row.statusText"')
+    expect(TABS).toContain(':meta-items="row.meta"')
+    // 类型标签的唯一真源仍是 utils/archiveType（两端同一份，不自己拼字符串）
+    expect(MERGE).toContain('PROJECT_ARCHIVE_LABEL')
+    expect(MERGE).toContain('PERSONAL_ARCHIVE_LABEL')
   })
 })

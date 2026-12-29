@@ -11,8 +11,11 @@ from __future__ import annotations
 
 import datetime as dt
 from io import BytesIO
+import json
+from typing import Any
+from urllib.parse import quote
 
-from fastapi import APIRouter, Depends, File, Form, Query, Request, UploadFile
+from fastapi import APIRouter, Body, Depends, File, Form, Query, Request, UploadFile
 from fastapi.responses import Response, StreamingResponse
 from pydantic import ValidationError
 
@@ -32,6 +35,8 @@ from app.schemas.archives import (
     ArchiveAmendRequest,
     ArchiveAssignRequest,
     ArchiveBatchAssignRequest,
+    ArchiveBatchUnassignRequest,
+    ArchiveBatchUnassignResult,
     ArchiveBatchAssignResult,
     ArchiveBatchDeleteRequest,
     ArchiveBatchDeleteResult,
@@ -154,6 +159,18 @@ async def search_archives(
         pattern="^(MAINTENANCE|PROJECT)$",
         description="档案类型：MAINTENANCE=维护档案 / PROJECT=项目档案（Phase 34）",
     ),
+    scope_kind: str | None = Query(
+        None,
+        pattern="^(college|department)$",
+        description="Phase 327：college=院系档案（department_id==college_id）/ department=教研室档案",
+    ),
+    check_level: str | None = Query(
+        None,
+        pattern="^(unrated|A|B|C|D)$",
+        description=(
+            "Phase 346：档案检查的评级筛选 —— unrated=只看未评，A/B/C/D=只看该等级"
+        ),
+    ),
     conversion_status: str | None = Query(
         None,
         max_length=20,
@@ -193,12 +210,137 @@ async def search_archives(
             task_item_id=task_item_id,
             source=source,
             archive_type=archive_type,
+            scope_kind=scope_kind,
+            check_level=check_level,
             conversion_status=conversion_status,
             created_from=created_from,
             created_to=created_to,
         ),
     )
     return paginated([item.model_dump() for item in items], total, page, page_size)
+
+
+@router.post(
+    "/archives/{archive_id}/aggregate-departments",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="汇总各教研室的同类档案（院系级档案）",
+    description=(
+        "Phase 273（2026-12-03 用户口径）：「将教研室填好的档案汇总至院系档案，减少工作量」。\n\n"
+        "把本院**同栏目 + 同学年 + 其它教研室**的档案内容与文件，**追加**进这份院系级档案：\n"
+        "重复表接在后面、单行表院系为空才填、文件按存储路径去重。\n"
+        "已汇总过的源档案记在 `metadata_json.aggregated_archive_ids` —— 再点一次只汇总新增的，不会插两遍。"
+    ),
+)
+async def aggregate_departments(
+    archive_id: int,
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+) -> dict:
+    from app.services import archive_aggregate_service
+
+    archive = await archive_service.ensure_can_edit_archive(
+        session, principal=principal, archive_id=archive_id
+    )
+    result = await archive_aggregate_service.aggregate_departments(
+        session, principal=principal, archive=archive
+    )
+    await session.commit()
+    return success(result)
+
+
+@router.post(
+    "/archives/{archive_id}/copy-previous-year",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="复制上一年度档案（只补空材料）",
+    description=(
+        "Phase 266（2026-12-03 用户口径）：「把上一年档案复制为当期档案，避免重复工作」。\n\n"
+        "按**整档**复制：把上一年度同栏目 + 同教研室档案的材料内容 / 文件，补进当前档案里\n"
+        "**还空着**的材料（已有内容或已有附件的材料一律跳过，绝不覆盖）。\n"
+        "上传类材料用上一年档案的最新版本文件补一条附件（引用同一份存储对象，不复制字节）。"
+    ),
+)
+async def copy_previous_year(
+    archive_id: int,
+    request: Request,
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+) -> dict:
+    from app.services import archive_copy_service
+
+    # 复用档案编辑的统一校验：能编辑才谈得上"复制进来"
+    archive = await archive_service.ensure_can_edit_archive(
+        session, principal=principal, archive_id=archive_id
+    )
+    result = await archive_copy_service.copy_previous_year(
+        session, principal=principal, archive=archive, meta=request_meta(request.scope)
+    )
+    await session.commit()
+    return success(result)
+
+
+@router.get(
+    "/archives/status-summary",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="档案状态汇总（工作台指标卡）",
+    description=(
+        "Phase 246（2026-12-01 用户口径）：**工作台的档案数必须等于档案中心列表的「共 N 条」**。\n\n"
+        "所以本接口不是另起一套统计 SQL，而是把 `/archives` 的筛选条件（`build_search_filters`）"
+        "逐个状态各查一次 `total` —— 两者同源，不可能漂。\n\n"
+        "`year` 不传 = 不限学年；前端若要与档案中心默认视图对齐，应传当前学年。"
+    ),
+)
+async def archive_status_summary(
+    year: int | None = Query(None, ge=2000, le=2100, description="学年起始年"),
+    archive_type: str | None = Query(
+        None,
+        pattern="^(MAINTENANCE|PROJECT)$",
+        description="档案类型：MAINTENANCE=维护档案 / PROJECT=项目档案",
+    ),
+    include_deleted: bool = Query(False, description="仅学院及以上范围可查看已删除档案"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_view_checker),
+) -> dict:
+    async def count_of(status: str | None) -> int:
+        _, total = await archive_service.search_archives(
+            session,
+            principal=principal,
+            page=1,
+            page_size=1,
+            include_deleted=include_deleted,
+            **archive_service.build_search_filters(
+                keyword=None,
+                name=None,
+                archive_no=None,
+                college_id=None,
+                department_id=None,
+                category_id=None,
+                year=year,
+                responsible_user_id=None,
+                uploader_id=None,
+                file_type=None,
+                status=status,
+                task_item_id=None,
+                source=None,
+                conversion_status=None,
+                created_from=None,
+                created_to=None,
+                archive_type=archive_type,
+            ),
+        )
+        return int(total)
+
+    return success(
+        {
+            "year": year,
+            "archive_type": archive_type,
+            "total": await count_of(None),
+            "draft": await count_of("draft"),
+            "submitted": await count_of("submitted"),
+            "archived": await count_of("archived"),
+            # 「未归档」是派生口径（draft + submitted + rejected），与档案中心那个筛选项同一个值
+            "unarchived": await count_of("unarchived"),
+        }
+    )
 
 
 @router.post(
@@ -460,6 +602,135 @@ async def archive_responsibilities(
 # --- 学年档案任务（Phase 226）------------------------------------------------ #
 # 静态段 `/archives/annual-task/...` 必须注册在 `/archives/{archive_id}` **之前**，
 # 否则路径参数会把 `annual-task` 当 id 吞掉（与 `/archives/export` 同一坑）。
+@router.post(
+    "/archives/annual-task/purge-drafts",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="删除学年任务铺出来的未填报草稿",
+    description=(
+        "Phase 302（2026-12-04 用户口径）：「增加一个删除学年档案任务」。\n\n"
+        "只删本学年、由学年任务铺的（`description` 含「学年教学档案任务」）、状态 `draft`、"
+        "且**没有任何填报痕迹**（无表单内容 / 无附件 / 材料未提交 / 无归档 PDF）的档案；\n"
+        "软删，可恢复；已填 / 已提交 / 已归档的一律不动。"
+    ),
+)
+async def purge_annual_task_drafts(
+    year: int = Query(..., ge=2000, le=2100, description="学年起始年"),
+    dry_run: bool = Query(False, description="只统计不删除（前端确认框先算一遍）"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_delete_checker),
+) -> dict:
+    data = await annual_task_service.purge_draft_task_archives(
+        session, principal=principal, year=year, dry_run=dry_run
+    )
+    await session.commit()
+    return success(data)
+
+
+@router.get(
+    "/archives/backup/export",
+    summary="档案备份（导出 ZIP：清单 + 附件原件）",
+    description=(
+        "Phase 279（2026-12-03 用户口径）：「院系管理员、教研室主任新增档案备份和还原」。\n\n"
+        "导出**自己数据范围内**的档案（超管=全校 / 学院=本院 / 教研室=本室）：\n"
+        "`manifest.json`（档案 + 材料 + 填报内容 + 附件清单）+ `files/…`（附件/PDF 原件）。"
+    ),
+    response_class=Response,
+)
+async def export_archive_backup(
+    year: int | None = Query(None, ge=2000, le=2100, description="只导出该学年；不传 = 全部年份"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+):
+    from app.services import archive_backup_service
+
+    payload, filename = await archive_backup_service.export_backup(
+        session, principal=principal, year=year
+    )
+    quoted = quote(filename)
+    return Response(
+        content=payload,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f"attachment; filename=backup.zip; filename*=UTF-8''{quoted}",
+            "X-Backup-Filename": quoted,
+        },
+    )
+
+
+@router.post(
+    "/archives/backup/restore",
+    response_model=ApiResponse[dict[str, Any]],
+    summary="档案还原（导入备份 ZIP；同编号跳过、只还原自己范围内）",
+    description=(
+        "Phase 279：把备份包导回来。按 `archive_no` 判重（已存在则跳过，不覆盖）；\n"
+        "只还原到操作人自己的范围内；分类/表单按 code 重新解析；档案流程态统一还原为**草稿**。"
+    ),
+)
+async def restore_archive_backup(
+    file: UploadFile = File(..., description="备份 ZIP"),
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+) -> dict:
+    from app.services import archive_backup_service
+
+    payload = await file.read()
+    if not payload:
+        raise bad_request("上传的备份包是空的", ErrorCode.INVALID_PARAMETER)
+    result = await archive_backup_service.restore_backup(
+        session, principal=principal, payload=payload
+    )
+    await session.commit()
+    return success(result)
+
+
+@router.get(
+    "/archives/annual-task/categories",
+    response_model=ApiResponse[list[dict[str, Any]]],
+    summary="学年任务可选栏目（末级栏目清单）",
+    description=(
+        "Phase 277：发布学年任务时给「逐教研室选栏目」用 —— 返回所有可挂档案的末级栏目"
+        "（id / code / name / entry_mode）。"
+    ),
+)
+async def list_annual_task_categories(
+    session=Depends(get_session),
+    principal: Principal = Depends(_create_checker),
+) -> dict:
+    from app.services import annual_task_service
+
+    leaves = await annual_task_service._leaf_categories(session)  # noqa: SLF001
+    return success(
+        [
+            {
+                "id": int(category.id),
+                "code": getattr(category, "code", None),
+                "name": getattr(category, "name", None),
+                "entry_mode": getattr(category, "entry_mode", None),
+            }
+            for category in leaves
+        ]
+    )
+
+
+def _parse_department_categories(raw: str | None) -> dict[int, list[int]] | None:
+    """把查询串里的 JSON 解析成 `{department_id: [category_id,...]}`（坏数据当"没传"）。"""
+    if not raw:
+        return None
+    try:
+        data = json.loads(raw)
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    parsed: dict[int, list[int]] = {}
+    for key, value in data.items():
+        try:
+            parsed[int(key)] = [int(item) for item in (value or [])]
+        except (TypeError, ValueError):
+            continue
+    return parsed or None
+
+
 @router.get(
     "/archives/annual-task/preview",
     response_model=ApiResponse[AnnualTaskPreview],
@@ -475,6 +746,13 @@ async def preview_annual_task(
     year: int = Query(..., ge=2000, le=2100, description="学年起始年"),
     department_ids: list[int] = Query(default=[], description="下发目标教研室（可多值）"),
     include_college: bool = Query(False, description="是否同时为院系本身铺一套"),
+    department_categories: str | None = Query(
+        default=None,
+        description=(
+            "Phase 277：逐教研室指定栏目范围，JSON 字符串（如 {\"2\":[15,18]}）；"
+            "缺省 = 全部末级栏目。GET 不带 body，所以这里走查询串。"
+        ),
+    ),
     session=Depends(get_session),
     principal: Principal = Depends(_create_checker),
 ) -> dict:
@@ -484,6 +762,7 @@ async def preview_annual_task(
         year=year,
         department_ids=department_ids,
         include_college=include_college,
+        department_categories=_parse_department_categories(department_categories),
     )
     return success(data.model_dump())
 
@@ -503,6 +782,20 @@ async def publish_annual_task(
     year: int = Query(..., ge=2000, le=2100, description="学年起始年"),
     department_ids: list[int] = Query(default=[], description="下发目标教研室（可多值）"),
     include_college: bool = Query(False, description="是否同时为院系本身铺一套"),
+    department_categories: dict[int, list[int]] | None = Body(
+        default=None,
+        # ⚠️ 必须 `embed=True`：只有一个 Body 参数时 FastAPI 默认把**整个请求体**当它，
+        # 而前端发的是 `{"department_categories": {...}}` —— 不加 embed 会把 key 当部门 id，
+        # 直接 422「Input should be a valid integer」（2026-12-04 用户遇到的"提交的参数有误"）。
+        embed=True,
+        description="Phase 277：逐教研室指定栏目范围（缺省 = 全部末级栏目）；键是 department_id",
+    ),
+    deadline: dt.date | None = Query(default=None, description="截止日期（写到材料上，可空）"),
+    note: str | None = Query(default=None, description="档案说明（缺省按学年任务文案）"),
+    reassign_existing: bool = Query(
+        False,
+        description="Phase 312：档案已存在时，把负责人改派给本次选中的对象（只动草稿）",
+    ),
     session=Depends(get_session),
     principal: Principal = Depends(_create_checker),
 ) -> dict:
@@ -512,6 +805,10 @@ async def publish_annual_task(
         year=year,
         department_ids=department_ids,
         include_college=include_college,
+        department_categories=department_categories,
+        deadline=deadline,
+        note=note,
+        reassign_existing=reassign_existing,
         meta=request_meta(request.scope),
     )
     return success(data.model_dump())
@@ -542,6 +839,37 @@ async def batch_assign_archives(
         meta=request_meta(request.scope),
     )
     return success(ArchiveBatchAssignResult(**data).model_dump())
+
+
+@router.post(
+    "/archives/batch-unassign",
+    response_model=ApiResponse[ArchiveBatchUnassignResult],
+    summary="批量取消分配（退回未分配池）",
+    description=(
+        "Phase 268（2026-12-03 用户口径）：院系管理员 / 教研室主任勾选多条 → 一次性退回未分配池。\n\n"
+        "与批量分配同构：**逐条尽力而为**（每条一个 SAVEPOINT），返回 `unassigned / skipped / failed`；\n"
+        "`failed` 带原因（审核中、已作废、已有填报内容、无权…），界面逐条回显。"
+    ),
+)
+async def batch_unassign_archives(
+    payload: ArchiveBatchUnassignRequest,
+    session=Depends(get_session),
+    principal: Principal = Depends(_update_checker),
+) -> dict:
+    from app.services import archive_unassign_service
+
+    data = await archive_unassign_service.batch_unassign(
+        session, principal=principal, archive_ids=payload.archive_ids
+    )
+    await session.commit()
+    return success(
+        {
+            "total": len(payload.archive_ids),
+            "unassigned": data["unassigned"],
+            "skipped": data["skipped"],
+            "failed": data["failed"],
+        }
+    )
 
 
 @router.post(

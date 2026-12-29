@@ -8,6 +8,9 @@
 const ROLE_ORDER: Record<string, number> = {
   SUPER_ADMIN: 4,
   COLLEGE_ADMIN: 3,
+  // Phase 346：档案检查的可见范围与学院同级（COLLEGE），但没有档案写权限
+  // → 显示优先级排学院之后、教研室之前（谁同时是学院管理员+检查员，标签显示「学院」）
+  ARCHIVE_INSPECTOR: 2.5,
   DEPARTMENT_ADMIN: 2,
   TEACHER: 1,
 }

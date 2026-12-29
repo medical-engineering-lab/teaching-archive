@@ -33,10 +33,13 @@ function def(
 const GENDERS = ['男', '女']
 const TITLES = ['教授', '副教授', '讲师']
 const PERIOD_HINT = '格式：2020-09 至 2024-06（在任填「至今」，可只写年月）'
+// Phase 337：出生年月由 date 改为「text + 只到年月」（用户：「出生日期到月就可以」）
+const BIRTH_PATTERN = '^\\d{4}[.\\-/](0?[1-9]|1[0-2])$'
+const BIRTH_HINT = '格式：1971.02（只到年月）'
 
 const FLAT_FIELDS: FormFieldDef[] = [
   def('gender', '性别', 'select', { choices: GENDERS }),
-  def('birth', '出生年月', 'date'),
+  def('birth', '出生年月', 'text', { pattern: BIRTH_PATTERN, placeholder: BIRTH_HINT }),
   def('title', '职称', 'select', { choices: TITLES }),
   def('tenure', '起止时间', 'text', { pattern: '^\\d{4}$', placeholder: PERIOD_HINT }),
   def('graduates', '毕业生数', 'number'),
@@ -44,7 +47,7 @@ const FLAT_FIELDS: FormFieldDef[] = [
 
 const FLAT_VALUE = {
   gender: '男',
-  birth: '1990-01-01',
+  birth: '1990.01',
   title: '副教授',
   tenure: '',
   graduates: 2,
@@ -55,7 +58,7 @@ const FORM_7_FIELDS: FormFieldDef[] = [
   def('col1', '序号', 'text'),
   def('col2', '姓名', 'text'),
   def('col3', '性别', 'select', { choices: GENDERS }),
-  def('col4', '出生年月', 'date'),
+  def('col4', '出生年月', 'text', { pattern: BIRTH_PATTERN, placeholder: BIRTH_HINT }),
   def('col5', '职称', 'select', { choices: TITLES }),
   def('col6', '最后学历', 'select', { choices: ['博士', '硕士', '本科'] }),
   def('col7', '起止时间', 'text', { placeholder: PERIOD_HINT }),
@@ -84,12 +87,14 @@ describe('字段取值约束（Phase 230）', () => {
     expect(options).toEqual(GENDERS)
   })
 
-  it('出生年月是日期选择器（输出 ISO），毕业生数是数字框', () => {
+  it('出生年月只到年月（文本框 + 格式提示，不再有日期选择器），毕业生数是数字框', () => {
     const wrapper = mountForm(FLAT_FIELDS, 'doc', FLAT_VALUE)
-    const datePickers = wrapper.findAllComponents({ name: 'ElDatePicker' })
-    expect(datePickers.length).toBe(1)
-    expect(datePickers[0].props('valueFormat')).toBe('YYYY-MM-DD')
-    expect(datePickers[0].props('modelValue')).toBe('1990-01-01')
+    // Phase 337：date 控件会把「日」逼出来（渲染成 1990-01-01），已改为 text + pattern
+    expect(wrapper.findAllComponents({ name: 'ElDatePicker' }).length).toBe(0)
+
+    const birthInput = wrapper.find(`input[placeholder="${BIRTH_HINT}"]`)
+    expect(birthInput.exists()).toBe(true)
+    expect((birthInput.element as HTMLInputElement).value).toBe('1990.01')
 
     const numbers = wrapper.findAllComponents({ name: 'ElInputNumber' })
     expect(numbers.length).toBe(1)

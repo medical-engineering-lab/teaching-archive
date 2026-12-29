@@ -601,6 +601,10 @@ def test_form_routes_registered() -> None:
         # Phase 134：历史版本预览（按 revision 快照即时渲染）
         (("GET",), "/archive-forms/revisions/{revision_id}/pdf/render"),
         (("GET",), "/archive-forms/{form_id}/empty-pdf"),
+        # 2026-12-05（表格配置「改表格」）：整表字段覆盖生成新版本 / 真删未被引用的表格。
+        # 注册在 `GET /archive-forms/{form_id}` 之前（静态段优先），当时漏了同步本清单。
+        (("PUT",), "/archive-forms/{form_id}/fields"),
+        (("DELETE",), "/archive-forms/{form_id}/purge"),
         (("GET",), "/archive-forms/{form_id}"),
         # Phase 241：表格「附件列」佐证 PDF（上传 / 删除 / 读取）
         (("POST",), "/archive-forms/instances/{instance_id}/field-attachments"),

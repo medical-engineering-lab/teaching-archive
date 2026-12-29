@@ -90,16 +90,17 @@ describe('landingAfterLogin：只有深链才尊重 redirect', () => {
   })
 })
 
-describe('LoginView：两处登录都走同一落地口径', () => {
+describe('LoginView：登录落地口径', () => {
   const VIEW = SRC('views/LoginView.vue')
 
   it('不再裸 `router.replace(redirect)`', () => {
     expect(VIEW).not.toMatch(/router\.replace\(\s*redirect\s*\)/)
   })
 
-  it('快捷登录与表单登录都用 landingAfterLogin', () => {
+  it('唯一那条登录路径走 landingAfterLogin', () => {
+    // Phase 345：快捷登录（测试账号）整块下线 → 只剩表单登录一处调用，口径不变
     const hits = VIEW.split('\n').filter((line) => line.includes('landingAfterLogin('))
-    expect(hits.length).toBe(2)
+    expect(hits.length).toBe(1)
   })
 })
 

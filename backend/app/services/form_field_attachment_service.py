@@ -157,6 +157,7 @@ async def upload_pdf(
         session, principal=principal, instance_id=instance_id
     )
     await _assert_attachment_field(session, version_id=version_id, field_key=field_key)
+    shared_ids = await _shared_attachment_ids(session, instance_id=int(instance.id))
 
     # ① 扩展名 / 大小 / 空文件：复用材料附件的同一套（白名单来自全局配置）
     allowed = await form_attachment_service.allowed_extensions_for_upload(session)
@@ -179,11 +180,13 @@ async def upload_pdf(
 
     now = dt.datetime.now(tz=dt.UTC)
     # ④ 替换：软删旧行（必须属于本实例，防越权引用别人的附件）
+    #    Phase 353：**仍被多行引用**（同人连续行共用合集）的附件不软删 ——
+    #    否则软删会连带弄坏别的行的佐证：留旧行、只让前端把引用换成新上传的那份。
     if replace_attachment_id is not None:
         old = await session.get(ArchiveFormAttachment, int(replace_attachment_id))
         if old is None or int(old.instance_id or 0) != int(instance.id):
             raise not_found("要替换的附件不存在", ErrorCode.NOT_FOUND)
-        if old.deleted_at is None:
+        if old.deleted_at is None and int(replace_attachment_id) not in shared_ids:
             old.deleted_at = now
             old.deleted_by = principal.user_id
             await session.flush()
@@ -240,6 +243,11 @@ async def delete_attachment(
         raise bad_request("该附件不属于表格字段，不能在这里删除", ErrorCode.INVALID_PARAMETER)
     await _load_writable_instance(session, principal=principal, instance_id=int(row.instance_id))
 
+    # Phase 353：仍被多行引用（同人连续行共用合集）→ 只清引用、不软删附件
+    shared_ids = await _shared_attachment_ids(session, instance_id=int(row.instance_id))
+    if int(row.id) in shared_ids:
+        return {"attachment_id": int(row.id), "deleted": False, "shared": True}
+
     row.deleted_at = dt.datetime.now(tz=dt.UTC)
     row.deleted_by = principal.user_id
     await session.flush()
@@ -271,6 +279,38 @@ async def resolve_for_read(
         session, principal=principal, instance=instance, for_write=False
     )
     return row
+
+
+async def _shared_attachment_ids(session: AsyncSession, *, instance_id: int) -> set[int]:
+    """本实例 content 里**被多行 / 多处引用**的附件 id（Phase 353 共享合集）。
+
+    共享的附件不能因为某一行「替换 / 删除」就被软删（会连带弄坏别的行的佐证）——
+    调用方据此跳过软删。只扫一遍 content，行数规模很小。
+    """
+    from app.models.form import ArchiveFormData
+
+    data = (
+        await session.execute(
+            select(ArchiveFormData).where(ArchiveFormData.instance_id == int(instance_id))
+        )
+    ).scalar_one_or_none()
+    content = data.content if data is not None else None
+    counts: dict[int, int] = {}
+
+    def _tally(value: Any) -> None:
+        if isinstance(value, dict):
+            raw = value.get("attachment_id")
+            if isinstance(raw, int) and raw > 0:
+                counts[raw] = counts.get(raw, 0) + 1
+            for item in value.values():
+                if isinstance(item, (dict, list)):
+                    _tally(item)
+        elif isinstance(value, list):
+            for item in value:
+                _tally(item)
+
+    _tally(content or {})
+    return {aid for aid, n in counts.items() if n > 1}
 
 
 def collect_attachment_ids(content: dict[str, Any] | None) -> set[int]:

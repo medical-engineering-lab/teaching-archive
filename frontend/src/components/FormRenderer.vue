@@ -10,7 +10,7 @@
  * `editable=false` 时全部只读（任务项 submitted/reviewing/completed 锁定，由后端兜底）。
  * 原则：网页负责好用（如表18-1 学时拆两列），PDF 负责规范（渲染时合并回原版式）。
  */
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { ElMessage } from 'element-plus'
 import {
   computeMatrixCells,
@@ -24,7 +24,13 @@ import {
   type FormFieldDef,
 } from '@/api/forms'
 import RichTextField from '@/components/RichTextField.vue'
-import { attachmentRefOf, attachmentSizeText } from '@/utils/fieldAttachment'
+import TablePager from '@/components/TablePager.vue'
+import { clampPage, slicePage, useTablePageSize } from '@/utils/tablePager'
+import {
+  attachmentRefOf,
+  attachmentSizeText,
+  contiguousShareGroup,
+} from '@/utils/fieldAttachment'
 import { usePdfPreview } from '@/composables/usePdfPreview'
 import { notifyError } from '@/utils/notify'
 
@@ -77,11 +83,19 @@ function emitRows(): void {
  * 处理办法：这一列**不进表格**（行号列已经表达它了），但提交时按行号自动写进
  * `content` —— PDF 里「序号」有值，老师也没机会填错。
  */
+/**
+ * 「序号」这类字段（Phase 230 定案，Phase 253 扩到单行表）。
+ *
+ * ⚠️ 按 **label** 匹配（不是 key）：表 7 叫 `col1`、表 79-2 也叫 `col1`，key 不统一。
+ * 比较时**去掉全部空白**（不是只 trim）—— 源表里「序 号」「序号 」都出现过，
+ * 漏一个就会在单行表里又长出一个让人填的输入框。
+ */
+function isSerialLabel(label: string | null | undefined): boolean {
+  return (label ?? '').replace(/\s+/g, '') === '序号'
+}
+
 const serialKeys = computed(
-  () =>
-    new Set(
-      props.fields.filter((f) => (f.label ?? '').trim() === '序号').map((f) => f.key),
-    ),
+  () => new Set(props.fields.filter((f) => isSerialLabel(f.label)).map((f) => f.key)),
 )
 
 /** 实际渲染的列（去掉序号那类字段）。 */
@@ -102,8 +116,33 @@ const displayRows = computed<FormRow[]>(() => {
   return rows.value
 })
 
+/* ---------------------------------------------------------------------------
+ * 重复表分页（Phase 264）：每页 20 行，与全站同一套 `TablePager`。
+ *
+ * ⚠️ 表格里所有**写操作**（改值 / 传佐证 / 删行）用的都是 `rows` 的**全局下标**，
+ * 所以模板里必须 `pageOffset + $index` —— 只写 `$index` 会改到别页的同一位置去。
+ * 读取（`:model-value` / 附件单元格）用 `pageRows[$index]` —— 切出来的是**同一批对象**，改值直接生效。
+ * ------------------------------------------------------------------------- */
+const page = ref(1)
+/** 每页条数全站共享（Phase 265：20 / 50 / 100，记在 localStorage）。 */
+const { pageSize } = useTablePageSize()
+const pageOffset = computed(() => (page.value - 1) * pageSize.value)
+const pageRows = computed<FormRow[]>(() =>
+  slicePage(displayRows.value, page.value, pageSize.value),
+)
+
+// 行数变少（删行 / 换表）后把页码夹回来，别停在空页
+watch(
+  () => displayRows.value.length,
+  (total) => {
+    page.value = clampPage(page.value, total, pageSize.value)
+  },
+)
+
 function addRow(): void {
   rows.value.push(newEmptyRow())
+  // 新增的那行在最后一页，直接翻过去（否则用户点了"新增"却看不到）
+  page.value = Math.max(1, Math.ceil(rows.value.length / pageSize.value))
   emitRows()
 }
 
@@ -129,6 +168,47 @@ function attachmentRef(row: FormRow | undefined, field: FormFieldDef): FieldAtta
 /** 这一格是不是正在上传（模板里只给那一格转圈）。 */
 function isUploading(index: number, fieldKey: string): boolean {
   return uploadingCell.value === `${index}-${fieldKey}`
+}
+
+/* ---------------------------------------------------------------------------
+ * Phase 353（2026-12-23 用户反馈）：「上传的 PDF 这是一个合集，同一个人连续的
+ * 几行都共用一个 PDF 作为佐证」。
+ *
+ * 口径：上传后自动把这份 PDF 的引用**复制给同一个分组键且连续的行**。分组键
+ * 由字段配置 `options.share_group_field` 指定（表 37 = `col7` 听课教师）；没配
+ * 的附件列保持 Phase 241 的「一格一份」。替换/删除时**只改引用**，被共享的
+ * 附件不软删（删除最后一处引用才调接口）。
+ * ------------------------------------------------------------------------- */
+const shareGroupKeys = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {}
+  for (const field of props.fields) {
+    if (field.field_type !== 'attachment') continue
+    const key = (field.options ?? {}).share_group_field
+    if (typeof key === 'string' && key.trim()) out[field.key] = key.trim()
+  }
+  return out
+})
+
+/** 附件列 `fieldKey` 的连续同组区间（`[start, end]` 全局下标）；未配置分组列 → `null`。 */
+function shareGroupOf(
+  index: number,
+  fieldKey: string,
+): { start: number; end: number } | null {
+  const groupKey = shareGroupKeys.value[fieldKey]
+  if (!groupKey) return null
+  return contiguousShareGroup(rows.value, index, groupKey)
+}
+
+/** 模板里用来显示「共享 N 行」的角标：以首行为准（同组连续行共用首行那份）。 */
+function sharedRowCountOf(index: number, fieldKey: string): number {
+  const group = shareGroupOf(index, fieldKey)
+  return group ? group.end - group.start + 1 : 1
+}
+
+/** 该行是不是共享组里**非首行**的那些行（非首行只读展示首行那份 PDF，不显示删除）。 */
+function isSharedFollower(index: number, fieldKey: string): boolean {
+  const group = shareGroupOf(index, fieldKey)
+  return group !== null && index > group.start
 }
 
 /**
@@ -165,17 +245,29 @@ async function uploadAttachment(
   const current = attachmentRef(rows.value[index], field)
   uploadingCell.value = cellKey
   try {
-    // 已有附件 → 带 `replace_attachment_id`：后端软删旧行，避免反复换文件把存储撑大
-    const created = await uploadFieldAttachment(
-      instanceId,
-      field.key,
-      file,
-      current?.attachment_id ?? null,
-    )
+    // 已有附件 → 带 `replace_attachment_id`：后端软删旧行，避免反复换文件把存储撑大。
+    // 共享场景（Phase 353）**不传**：旧附件可能还被同组别的行引用着，软删会误伤。
+    const group = shareGroupOf(index, field.key)
+    const isGroup = group !== null && group.end > group.start
+    const replaceId = isGroup ? null : (current?.attachment_id ?? null)
+    const created = await uploadFieldAttachment(instanceId, field.key, file, replaceId)
     const row = rows.value[index]
     if (row) row[field.key] = created
-    emitRows()
-    ElMessage.success('已上传佐证 PDF，记得点「保存」')
+    if (group) {
+      // 同组连续行共用这一份：把同一个 {attachment_id, file_name, file_size} 引用复制过去
+      for (let i = group.start; i <= group.end; i += 1) {
+        if (i === index) continue
+        const other = rows.value[i]
+        if (other) other[field.key] = { ...created }
+      }
+      emitRows()
+      ElMessage.success(
+        `已上传佐证 PDF，同组 ${group.end - group.start + 1} 行已共用这份合集，记得点「保存」`,
+      )
+    } else {
+      emitRows()
+      ElMessage.success('已上传佐证 PDF，记得点「保存」')
+    }
   } catch (err) {
     notifyError(err instanceof Error ? err.message : '上传佐证失败')
   } finally {
@@ -187,10 +279,88 @@ async function removeAttachment(index: number, field: FormFieldDef): Promise<voi
   const current = attachmentRef(rows.value[index], field)
   if (!current) return
   try {
-    await deleteFieldAttachment(current.attachment_id)
-    const row = rows.value[index]
-    if (row) row[field.key] = null
+    // Phase 353：共享组里删一个 = 清掉**整组**的引用；附件行只在最后没人引用时才软删
+    const group = shareGroupOf(index, field.key)
+    const cleared = group
+      ? Array.from({ length: group.end - group.start + 1 }, (_, k) => group.start + k)
+      : [index]
+    // 判断「删完这批引用后，是否还有别的行（组外）引用同一个附件」
+    const sharedElsewhere = rows.value.some((row, i) => {
+      if (cleared.includes(i)) return false
+      const ref = attachmentRefOf(row, field.key)
+      return ref !== null && ref.attachment_id === current.attachment_id
+    })
+    if (!sharedElsewhere) {
+      await deleteFieldAttachment(current.attachment_id)
+    }
+    for (const i of cleared) {
+      const target = rows.value[i]
+      if (target) target[field.key] = null
+    }
     emitRows()
+    ElMessage.success(
+      group && group.end > group.start
+        ? `已删除共享佐证（同组 ${cleared.length} 行已清空），记得点「保存」`
+        : '已删除佐证，记得点「保存」',
+    )
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '删除佐证失败')
+  }
+}
+
+/* ------------------- 复合表单（composite）的佐证 PDF（Phase 252） -------------------
+ * 重复表用 `rows[index]` 定位格子，复合表单没有 rows —— 它的"一行"就是 `modelValue` 本身。
+ * 交互与重复表那格**完全一致**：有附件→文件名（可预览）+ 删除；空→「上传 PDF」；只读→「—」。
+ */
+const flatRow = computed<FormRow>(() => ({ ...(props.modelValue ?? {}) }))
+const flatUploadingKey = ref<string | null>(null)
+
+function pickFlatAttachment(field: FormFieldDef): void {
+  if (!props.instanceId) {
+    ElMessage.warning('缺少表单实例，暂时无法上传；请刷新页面后重试')
+    return
+  }
+  const input = document.createElement('input')
+  input.type = 'file'
+  input.accept = 'application/pdf,.pdf'
+  input.onchange = () => {
+    const file = input.files?.[0]
+    if (file) void uploadFlatAttachment(field, file)
+  }
+  input.click()
+}
+
+async function uploadFlatAttachment(field: FormFieldDef, file: File): Promise<void> {
+  const instanceId = props.instanceId
+  if (!instanceId) return
+  if (!file.name.toLowerCase().endsWith('.pdf')) {
+    ElMessage.warning('佐证只接受 PDF 文件')
+    return
+  }
+  flatUploadingKey.value = field.key
+  try {
+    const current = attachmentRef(flatRow.value, field)
+    const created = await uploadFieldAttachment(
+      instanceId,
+      field.key,
+      file,
+      current?.attachment_id ?? null,
+    )
+    emitFlat({ [field.key]: created })
+    ElMessage.success('已上传佐证 PDF，记得点「保存」')
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '上传佐证失败')
+  } finally {
+    flatUploadingKey.value = null
+  }
+}
+
+async function removeFlatAttachment(field: FormFieldDef): Promise<void> {
+  const current = attachmentRef(flatRow.value, field)
+  if (!current) return
+  try {
+    await deleteFieldAttachment(current.attachment_id)
+    emitFlat({ [field.key]: null })
     ElMessage.success('已删除佐证，记得点「保存」')
   } catch (err) {
     notifyError(err instanceof Error ? err.message : '删除佐证失败')
@@ -236,6 +406,27 @@ const matrices = computed<MatrixDef[]>(() =>
       }
     }),
 )
+
+/**
+ * 矩阵列宽自适应（2026-12-21，表19 双矩阵）：原来固定 110px，9 列的
+ * 表19（4 职称 × 人数/% + 合计）合计列会被挤出容器、必须横向滚动才能看到。
+ * 列多时压窄列宽、项目列同步收窄；列少（表11 7 列）保持原样。
+ */
+const matrixColWidth = computed(() => {
+  const maxCols = matrices.value.reduce((max, m) => Math.max(max, m.columns.length), 0)
+  if (maxCols >= 9) return 78
+  if (maxCols >= 8) return 90
+  return 110
+})
+const matrixLabelWidth = computed(() => {
+  // 行名带前缀时（表19 上半年的「上半年-理论课」= 7 字）项目列给 112，免得换行
+  const longest = matrices.value.reduce(
+    (max, m) => Math.max(max, ...m.rows.map((row) => row.length)),
+    0,
+  )
+  if (longest >= 7) return 112
+  return matrixColWidth.value < 110 ? 88 : 140
+})
 
 /** 自动计算的单元格键（Phase 22.6：合计/百分比由系统算，用户只填基础数字）。 */
 function computedKeysOf(m: MatrixDef): Set<string> {
@@ -287,12 +478,40 @@ function fieldValue(field: FormFieldDef): unknown {
   return props.modelValue?.[field.key] ?? null
 }
 
-function setFieldValue(field: FormFieldDef, value: unknown): void {
-  emit('update:modelValue', { ...(props.modelValue ?? {}), [field.key]: value })
+/**
+ * 单行表的「序号」值（Phase 253）：只有一行，序号恒为 1，**不让用户填**。
+ *
+ * 与重复表 `withSerials()`（按行号 1..n 写回）同一个思路，只是这里只有一行。
+ */
+const flatSerials = computed<Record<string, string>>(() => {
+  const out: Record<string, string> = {}
+  for (const key of serialKeys.value) out[key] = '1'
+  return out
+})
+
+/** 单行表的统一出口：**每次都把序号带上**，免得只改了别的字段就把序号丢了。 */
+function emitFlat(patch: Record<string, unknown>): void {
+  emit('update:modelValue', { ...(props.modelValue ?? {}), ...flatSerials.value, ...patch })
 }
 
+function setFieldValue(field: FormFieldDef, value: unknown): void {
+  emitFlat({ [field.key]: value })
+}
+
+/**
+ * 平铺字段（复合表单 / 非重复表的字段区）。
+ *
+ * ⚠️ Phase 252：**不能再把 `attachment` 过滤掉** —— 表 79-1「教学改革立项」、
+ * 79-2「教学改革成果」是 **composite**（单行），它们的「佐证内容」字段画在平铺区里；
+ * 之前这里一刀切掉，用户看到的就是"别的表能传佐证 PDF，这两张表没有入口"。
+ * 重复表（repeating）走 `tableColumns`，根本不进这个分支，所以放开是安全的。
+ *
+ * Phase 253（用户 2026-12-02 截图）：「序号自动生成，不需要单独填」——
+ * 单行表只有一个序号，跟重复表的自增行号一样**不给输入框**：这里按 `serialKeys` 剔掉，
+ * 值由 `emitFlat()` 每次提交时统一写 `1`（PDF 里「序号」照样有值）。
+ */
 const flatFields = computed(() =>
-  props.fields.filter((f) => f.field_type !== 'matrix' && f.field_type !== 'attachment'),
+  props.fields.filter((f) => f.field_type !== 'matrix' && !serialKeys.value.has(f.key)),
 )
 
 function choicesOf(field: FormFieldDef): string[] {
@@ -361,6 +580,20 @@ function flushRichFields(): void {
 
 defineExpose({ flushRichFields })
 
+/**
+ * 单行表挂载时补一次序号（Phase 253）。
+ *
+ * 为什么要在挂载时就写：用户可能只上传了个佐证就点保存，或者压根没动任何字段 ——
+ * 那种情况下 `content` 里不会有 `col1`，归档 PDF 的「序号」就会是「—」。
+ * 只在**可编辑**态补，只读/预览不动（不能顺手改别人的数据）。
+ */
+onMounted(() => {
+  if (isRowTable.value || !canEdit.value || serialKeys.value.size === 0) return
+  const current = props.modelValue ?? {}
+  const missing = [...serialKeys.value].some((key) => current[key] !== flatSerials.value[key])
+  if (missing) emitFlat({})
+})
+
 watch(
   () => props.modelValue,
   () => {
@@ -380,8 +613,15 @@ watch(
     />
     <!-- 重复表：动态行 -->
     <template v-else-if="isRowTable">
-      <el-table :data="displayRows" border size="small">
-        <el-table-column type="index" label="序号" width="60" align="center" />
+      <el-table :data="pageRows" border size="small">
+        <!-- 序号跨页连续：`type="index"` 默认从当页 1 开始，翻到第 2 页会变回 1（Phase 264 修复） -->
+        <el-table-column
+          type="index"
+          label="序号"
+          width="60"
+          align="center"
+          :index="(i: number) => pageOffset + i + 1"
+        />
         <el-table-column
           v-for="field in tableColumns"
           :key="field.key"
@@ -396,52 +636,61 @@ watch(
           <template #default="{ $index }">
             <el-input-number
               v-if="field.field_type === 'number'"
-              :model-value="(displayRows[$index]?.[field.key] as number | null) ?? undefined"
+              :model-value="(pageRows[$index]?.[field.key] as number | null) ?? undefined"
               :disabled="!canEdit"
               controls-position="right"
               style="width: 100%"
-              @update:model-value="(v: number | undefined) => { rows[$index][field.key] = v ?? null; emitRows() }"
+              @update:model-value="(v: number | undefined) => { rows[pageOffset + $index][field.key] = v ?? null; emitRows() }"
             />
             <el-select
               v-else-if="field.field_type === 'select'"
-              :model-value="(displayRows[$index]?.[field.key] as string | null) ?? undefined"
+              :model-value="(pageRows[$index]?.[field.key] as string | null) ?? undefined"
               :disabled="!canEdit"
               clearable
               style="width: 100%"
-              @update:model-value="(v: string | undefined) => { rows[$index][field.key] = v ?? null; emitRows() }"
+              @update:model-value="(v: string | undefined) => { rows[pageOffset + $index][field.key] = v ?? null; emitRows() }"
             >
               <el-option v-for="c in choicesOf(field)" :key="c" :label="c" :value="c" />
             </el-select>
             <el-date-picker
               v-else-if="field.field_type === 'date'"
-              :model-value="(displayRows[$index]?.[field.key] as string | null) ?? undefined"
+              :model-value="(pageRows[$index]?.[field.key] as string | null) ?? undefined"
               type="date"
               value-format="YYYY-MM-DD"
               :disabled="!canEdit"
               style="width: 100%"
-              @update:model-value="(v: string | undefined) => { rows[$index][field.key] = v ?? null; emitRows() }"
+              @update:model-value="(v: string | undefined) => { rows[pageOffset + $index][field.key] = v ?? null; emitRows() }"
             />
             <!-- Phase 241：附件列（佐证 PDF）—— 一格一份；只读态只看文件名（点了能预览）。
-                 上传走**原生 input**，不再引入第二套 `el-upload` 形态。 -->
+                 上传走**原生 input**，不再引入第二套 `el-upload` 形态。
+                 Phase 353：配了 `options.share_group_field` 的列，同组连续行共用一份合集
+                 （非首行只读展示首行那份；首行的删除会清掉整组引用）。 -->
             <div v-else-if="field.field_type === 'attachment'" class="attach-cell">
-              <template v-if="attachmentRef(displayRows[$index], field)">
+              <template v-if="attachmentRef(pageRows[$index], field)">
                 <el-button
                   link
                   type="primary"
                   size="small"
                   class="attach-name"
-                  :title="`${attachmentRef(displayRows[$index], field)?.file_name}（${attachmentSizeText(attachmentRef(displayRows[$index], field)!)}）`"
-                  @click.stop="openAttachment(displayRows[$index], field)"
+                  :title="`${attachmentRef(pageRows[$index], field)?.file_name}（${attachmentSizeText(attachmentRef(pageRows[$index], field)!)}）`"
+                  @click.stop="openAttachment(pageRows[$index], field)"
                 >
-                  {{ attachmentRef(displayRows[$index], field)?.file_name }}
+                  {{ attachmentRef(pageRows[$index], field)?.file_name }}
                 </el-button>
+                <span
+                  v-if="sharedRowCountOf(pageOffset + $index, field.key) > 1"
+                  class="attach-shared-tag"
+                  title="同一个人连续的几行共用这一份 PDF（合集）"
+                >
+                  共用 {{ sharedRowCountOf(pageOffset + $index, field.key) }} 行
+                </span>
                 <el-button
-                  v-if="canEdit"
+                  v-if="canEdit && !isSharedFollower(pageOffset + $index, field.key)"
                   link
                   type="danger"
                   size="small"
                   class="attach-del"
-                  @click.stop="removeAttachment($index, field)"
+                  @click.stop="removeAttachment(pageOffset + $index, field)"
                 >
                   删除
                 </el-button>
@@ -451,8 +700,8 @@ watch(
                 size="small"
                 plain
                 class="attach-upload"
-                :loading="isUploading($index, field.key)"
-                @click.stop="pickAttachment($index, field)"
+                :loading="isUploading(pageOffset + $index, field.key)"
+                @click.stop="pickAttachment(pageOffset + $index, field)"
               >
                 上传 PDF
               </el-button>
@@ -460,28 +709,29 @@ watch(
             </div>
             <el-input
               v-else-if="field.field_type === 'textarea'"
-              :model-value="(displayRows[$index]?.[field.key] as string | null) ?? ''"
+              :model-value="(pageRows[$index]?.[field.key] as string | null) ?? ''"
               type="textarea"
               :autosize="{ minRows: 1, maxRows: 4 }"
               :placeholder="placeholderOf(field)"
               :disabled="!canEdit"
-              @update:model-value="(v: string) => { rows[$index][field.key] = v; emitRows() }"
+              @update:model-value="(v: string) => { rows[pageOffset + $index][field.key] = v; emitRows() }"
             />
             <el-input
               v-else
-              :model-value="(displayRows[$index]?.[field.key] as string | null) ?? ''"
+              :model-value="(pageRows[$index]?.[field.key] as string | null) ?? ''"
               :placeholder="placeholderOf(field)"
               :disabled="!canEdit"
-              @update:model-value="(v: string) => { rows[$index][field.key] = v; emitRows() }"
+              @update:model-value="(v: string) => { rows[pageOffset + $index][field.key] = v; emitRows() }"
             />
           </template>
         </el-table-column>
         <el-table-column v-if="canEdit" label="操作" width="70" align="center">
           <template #default="{ $index }">
-            <el-button link type="danger" size="small" @click="removeRow($index)">删除</el-button>
+            <el-button link type="danger" size="small" @click="removeRow(pageOffset + $index)">删除</el-button>
           </template>
         </el-table-column>
       </el-table>
+      <TablePager v-model:page="page" :total="displayRows.length" />
       <div v-if="editable && !isPreview" class="row-actions">
         <el-button class="add-row" size="small" @click="addRow">新增一行</el-button>
         <span class="row-count">共 {{ rows.length }} 行</span>
@@ -498,10 +748,10 @@ watch(
           <span v-if="m.auto_compute && canEdit" class="matrix-hint">合计与百分比由系统自动计算，只需填写基础数字</span>
         </div>
         <el-table v-if="m.rows.length > 0 && m.columns.length > 0" :data="m.rows" border size="small">
-          <el-table-column label="项目" width="140" fixed>
+          <el-table-column label="项目" :width="matrixLabelWidth" fixed>
             <template #default="{ row }">{{ row }}</template>
           </el-table-column>
-          <el-table-column v-for="col in m.columns" :key="col" :label="col" min-width="110">
+          <el-table-column v-for="col in m.columns" :key="col" :label="col" :min-width="matrixColWidth">
             <template #default="{ row }">
               <el-input
                 v-if="isComputedCell(m, row as string, col)"
@@ -563,6 +813,42 @@ watch(
             :disabled="!canEdit"
             @update:model-value="(v: string | undefined) => setFieldValue(field, v ?? null)"
           />
+          <!-- Phase 252：复合表单的「佐证内容」—— 与重复表那一格同一个控件、同一套交互 -->
+          <div v-else-if="field.field_type === 'attachment'" class="attach-cell">
+            <template v-if="attachmentRef(flatRow, field)">
+              <el-button
+                link
+                type="primary"
+                size="small"
+                class="attach-name"
+                :title="`${attachmentRef(flatRow, field)?.file_name}（${attachmentSizeText(attachmentRef(flatRow, field)!)}）`"
+                @click.stop="openAttachment(flatRow, field)"
+              >
+                {{ attachmentRef(flatRow, field)?.file_name }}
+              </el-button>
+              <el-button
+                v-if="canEdit"
+                link
+                type="danger"
+                size="small"
+                class="attach-del"
+                @click.stop="removeFlatAttachment(field)"
+              >
+                删除
+              </el-button>
+            </template>
+            <el-button
+              v-else-if="canEdit"
+              size="small"
+              plain
+              class="attach-upload"
+              :loading="flatUploadingKey === field.key"
+              @click.stop="pickFlatAttachment(field)"
+            >
+              上传 PDF
+            </el-button>
+            <span v-else class="attach-empty">—</span>
+          </div>
           <!-- Phase 63：结构化富文本（配置 options.editor === 'markdown' 的平铺字段） -->
           <RichTextField
             v-else-if="richFieldKeys.has(field.key)"
@@ -611,6 +897,13 @@ watch(
 .row-count {
   font-size: 12px;
   color: #909399;
+}
+
+.attach-shared-tag {
+  margin-left: 6px;
+  font-size: 11px;
+  color: #909399;
+  white-space: nowrap;
 }
 
 .req-mark {

@@ -887,9 +887,10 @@ def _add_flat_fields(doc: Any, fields: list[ArchiveFormField], content: dict[str
     印上去会变成第二份标题。
     """
     for field in fields:
-        if str(field.field_type) == "attachment":
-            # Phase 154：表单附件字段已退役；历史字段一律跳过，避免 PDF 写「见附件清单」
-            continue
+        # Phase 252：复合表单（表 79-1 / 79-2）的「佐证内容」也要进归档 PDF ——
+        # 与重复表那一列**同口径**：只出文件名（`_plain` 对 dict 取 `file_name`，
+        # 没有 file_name 的脏数据出空串，绝不打 `str(dict)`）。
+        # 老注释说「Phase 154 附件字段已退役」已经过时：Phase 241 又把它作为佐证列加回来了。
         if not field_layout.pdf_label_hidden(getattr(field, "options", None)):
             doc.add_paragraph().add_run(field.label).bold = True
         raw = _plain(content.get(field.key))

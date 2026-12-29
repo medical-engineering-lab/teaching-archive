@@ -14,11 +14,11 @@ import {
   createArchive,
   restoreArchive,
   batchDeleteArchives,
-  batchPurgeArchives,
   purgeArchive,
   exportArchives,
   assignArchive,
   batchAssignArchives,
+  batchUnassignArchives,
   type ArchiveQuery,
   type ArchiveRow,
   type ArchiveBatchAssignFailure,
@@ -30,11 +30,16 @@ import { fetchCategoryTree, type CategoryNode } from '@/api/business'
 import { listColleges, listRooms, type OrgNode } from '@/api/organization'
 import { saveBlob, fileNameFromHeader } from '@/utils/download'
 import { stripLedgerPrefix } from '@/utils/archiveName'
+// Phase 246：当前学年判据（is_current → 9 月兜底）与工作台指标卡共用一份
+import { fallbackAcademicYear as academicYearFallback, pickCurrentStartYear } from '@/utils/currentAcademicYear'
 import { natCompare, themeNoOf } from '@/utils/naturalSort'
 import {
   // Phase 130 §A5：带「修改中」标注的版本 —— 列表状态列显式显示「已归档 · 修改中」。
   archiveStatusTagWithAmend as statusTag,
   archiveStatusTextWithAmend as statusText,
+  // Phase 340：全站统一配色 —— 已撤销用白底 + 删除线
+  archiveStatusTagEffect,
+  isVoidStatus,
 } from '@/utils/archiveStatus'
 import { batchDownloadArchives } from '@/api/files'
 import { useAuthStore } from '@/stores/auth'
@@ -43,6 +48,8 @@ import TeacherArchiveTabs from '@/components/TeacherArchiveTabs.vue'
 // Phase 66：详情页拆成独立页壳（顶部 [主操作][更多] + 页签），本视图退回成**纯列表页**
 import ArchiveDetailDrawer from '@/components/ArchiveDetailDrawer.vue'
 import ArchiveCompactRow from '@/components/ArchiveCompactRow.vue'
+import TablePager from '@/components/TablePager.vue'
+import { useTablePageSize } from '@/utils/tablePager'
 import type { ArchiveTabKey } from '@/utils/archiveActions'
 // Phase 168：卡片「下载 / 删除」的执行体 —— 与教师端**同一份**（不再各写一套文案）
 import { downloadArchiveBundleToFile } from '@/utils/archiveDownload'
@@ -61,7 +68,8 @@ import AppFormDialog from '@/components/AppFormDialog.vue'
 const authStore = useAuthStore()
 
 /**
- * Phase 29 第 2 轮：教师看的是「我待维护 / 已提交 / 已归档」（原独立「我的档案」已并入这里）；
+ * Phase 29 第 2 轮建立教师版档案中心；**Phase 244 重设计**成单面板「我的档案」
+ * （四张状态卡 + 学年下拉 + 按学年分组列表，四页签与「手动上传」按钮一并下线）。
  * 其余角色（超管 / 学院 / 教研室）仍是全量档案中心。
  */
 const isTeacher = computed(() => authStore.roles.includes('TEACHER'))
@@ -69,18 +77,19 @@ const router = useRouter()
 const route = useRoute()
 
 /**
- * Phase 35：教师「手动上传」入口 —— 菜单项 `/archives?manual=1` 与 `TeacherArchiveTabs`
- * 都指向同一个「上传档案」弹窗（本文件根级唯一的那一个，教师 / 非教师共用）。
+ * 「上传档案」弹窗：**本文件根级唯一的那一个**。
  *
- * Phase 228（2026-11-20）：**工具栏那个「上传档案」按钮已摘掉** —— 档案材料的上传
- * 在「具体档案 → 材料清单」里按条目做，全局按钮会建出游离档案。弹窗本身保留，
- * 因为上面两个入口还在。
+ * Phase 35 时两个入口共用它：菜单 `/archives?manual=1` 与教师端「手动上传」按钮。
+ * Phase 228 摘掉工具栏按钮（材料上传统一在「档案 → 材料清单」按条目做，全局按钮会建出游离档案）；
+ * Phase 244 又摘掉教师端按钮 —— 于是**只剩深链**这一个入口。弹窗与 `openUpload()` 仍保留：
+ * 老书签 / 通知里的 `?manual=1` 打开后不能是一片空白。
  */
 
 const rows = ref<ArchiveRow[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = ref(20)
+// Phase 343：分页器与每页条数全站统一（`TablePager` + `useTablePageSize`）
+const { pageSize } = useTablePageSize()
 const categories = ref<CategoryNode[]>([])
 const colleges = ref<OrgNode[]>([])
 const allRooms = ref<OrgNode[]>([])
@@ -150,10 +159,14 @@ const yearOptions = computed(() => {
   }))
 })
 
-/** 按日期兜底的当前学年起始年（学年 9 月开学）。 */
+/**
+ * 按日期兜底的当前学年起始年（学年 9 月开学）。
+ *
+ * Phase 246：判据搬到 `utils/currentAcademicYear.ts`，工作台指标卡调同一份 ——
+ * 否则两页各算一遍，兜底规则一改就一边 2027 一边 2026。
+ */
 function fallbackAcademicYear(): number {
-  const now = new Date()
-  return now.getMonth() + 1 >= 9 ? now.getFullYear() : now.getFullYear() - 1
+  return academicYearFallback()
 }
 
 /**
@@ -167,8 +180,8 @@ async function initAcademicYears(): Promise<void> {
   } catch {
     academicYears.value = []
   }
-  const marked = academicYears.value.find((item) => item.is_current)
-  currentYear.value = marked ? marked.start_year : fallbackAcademicYear()
+  // 判据同源：is_current（优先带 status===1）→ 9 月开学兜底
+  currentYear.value = pickCurrentStartYear(academicYears.value) ?? fallbackAcademicYear()
   filters.year = currentYear.value
 }
 
@@ -578,7 +591,8 @@ watch(
 /**
  * 管理端 `?tab=` → 状态筛选。
  *
- * 教师端的三个页签由 `TeacherArchiveTabs.setTab` 接管（pending / submitted / archived），
+ * 教师端整页交给 `TeacherArchiveTabs.setTab` 接管（Phase 244 起没有页签了，
+ * 它把旧页签名映射到状态卡：pending→待填报 / submitted→审核中 / archived→已归档 / assigned→应报），
  * 管理端没有「页签」，只有状态筛选，所以这里做一次显式映射 —— **不要**猜，未知值不动作。
  */
 const ADMIN_TAB_STATUS: Record<string, string> = {
@@ -647,7 +661,7 @@ onMounted(async () => {
   try {
     categories.value = await fetchCategoryTree()
     colleges.value = await listColleges()
-    allRooms.value = await listRooms()
+    allRooms.value = await listRooms(undefined, undefined, 'TEACHING')
   } catch {
     /* 选择器加载失败不阻塞列表 */
   }
@@ -823,7 +837,7 @@ async function loadTeacherRooms(): Promise<void> {
   const collegeId = authStore.profile.collegeId
   if (!collegeId || rooms.value.length) return
   try {
-    rooms.value = await listRooms(collegeId)
+    rooms.value = await listRooms(collegeId, undefined, 'TEACHING')
   } catch {
     /* 教研室列表加载失败不阻塞弹窗 */
   }
@@ -840,7 +854,7 @@ async function applyManagerScope(): Promise<void> {
   if (!form.college_id) form.college_id = collegeId
   if (!rooms.value.length) {
     try {
-      rooms.value = await listRooms(collegeId)
+      rooms.value = await listRooms(collegeId, undefined, 'TEACHING')
     } catch {
       /* 忽略：用户仍可手动改学院重新触发加载 */
     }
@@ -871,7 +885,7 @@ async function openUpload(): Promise<void> {
     try {
       categories.value = await fetchCategoryTree()
       colleges.value = await listColleges()
-      allRooms.value = await listRooms()
+      allRooms.value = await listRooms(undefined, undefined, 'TEACHING')
     } catch {
       /* 选择器加载失败不阻塞弹窗 */
     }
@@ -1112,10 +1126,6 @@ function toggleSelectAll(checked: unknown): void {
   selection.value = selection.value.filter((item) => !pageIds.has(item.id))
 }
 
-const canBatchPurgeArchives = computed(
-  () => authStore.hasPermission('archive:purge') && canSeeDeleted.value,
-)
-
 /** 永久删除：仅针对已软删除档案，二次强确认。 */
 async function onPurge(row: ArchiveRow): Promise<boolean> {
   if (!canPurgeDeleted(row)) {
@@ -1147,39 +1157,6 @@ async function onPurge(row: ArchiveRow): Promise<boolean> {
   }
 }
 
-async function onBatchPurge(): Promise<void> {
-  if (!selection.value.length) {
-    ElMessage.warning('请先勾选已删除档案')
-    return
-  }
-  const invalid = selection.value.filter((item) => !canPurgeDeleted(item))
-  if (invalid.length || selection.value.length > 50) {
-    ElMessage.warning('批量永久删除仅支持已删除且当前账号有权清理的档案，单次最多 50 份')
-    return
-  }
-  try {
-    await ElMessageBox.confirm(
-      `永久删除选中的 ${selection.value.length} 份已删除档案？数据库记录和全部文件都将清理，无法恢复。`,
-      '批量永久删除',
-      {
-        type: 'error',
-        confirmButtonText: '永久删除',
-        cancelButtonText: '取消',
-        confirmButtonClass: 'el-button--danger',
-      },
-    )
-  } catch {
-    return
-  }
-  try {
-    const result = await batchPurgeArchives(selection.value.map((item) => item.id))
-    ElMessage.success(`已永久删除 ${result.purged} 份档案`)
-    selection.value = []
-    await load()
-  } catch (err) {
-    notifyError(err instanceof Error ? err.message : '批量永久删除失败')
-  }
-}
 /** 批量下载：同步小批量 ZIP（后端上限 50 份，逐条鉴权）。 */
 async function onBatchDownload(): Promise<void> {
   if (!selection.value.length) {
@@ -1209,10 +1186,7 @@ async function onBatchDelete(): Promise<void> {
     ElMessage.warning('请先勾选已归档档案')
     return
   }
-  if (selection.value.length > 50) {
-    ElMessage.warning('单次最多勾选 50 份档案')
-    return
-  }
+  // 2026-12-04（用户口径）：**去掉单次 50 份的限制**，勾多少删多少
   const notArchived = selection.value.filter((item) => item.status !== 'archived')
   if (notArchived.length) {
     ElMessage.warning('批量删除仅支持已归档档案，请取消选择草稿、审核中或已撤销档案')
@@ -1337,6 +1311,64 @@ const canBatchAssign = computed(
   () => !isTeacher.value && authStore.hasPermission('archive:update'),
 )
 
+/**
+ * Phase 268：**批量取消分配**（超管 / 院系管理员 / 教研室主任）。
+ *
+ * 与批量分配同一批角色（`archive:update` 且非教师）—— 能把人分进去，就该能把人撤出来。
+ * 计数用 `unassignableSelection`：只数"当前有负责人"的行，本来就在未分配池的不算。
+ */
+const canBatchUnassign = computed(() => canBatchAssign.value)
+const unassignableSelection = computed(() =>
+  selection.value.filter((row) => Boolean(row.responsible_user_id)),
+)
+const batchUnassigning = ref(false)
+
+async function onBatchUnassign(): Promise<void> {
+  const rowsToClear = unassignableSelection.value
+  if (!rowsToClear.length) {
+    ElMessage.warning('请先勾选已分配负责人的档案')
+    return
+  }
+  if (rowsToClear.length > 100) {
+    ElMessage.warning('单次最多勾选 100 份档案')
+    return
+  }
+  try {
+    await ElMessageBox.confirm(
+      `将取消 ${rowsToClear.length} 份档案的负责人，退回「未分配」池（之后可重新分配）。\n` +
+        '审核中、已撤销、已有填报内容的档案会被跳过，并逐条告诉你原因。',
+      '批量取消分配',
+      { type: 'warning', confirmButtonText: '确认取消分配' },
+    )
+  } catch {
+    return
+  }
+  batchUnassigning.value = true
+  try {
+    const result = await batchUnassignArchives(rowsToClear.map((row) => row.id))
+    const parts = [`已取消 ${result.unassigned.length} 份`]
+    if (result.skipped.length) parts.push(`跳过 ${result.skipped.length} 份（本来就没分配）`)
+    if (result.failed.length) parts.push(`失败 ${result.failed.length} 份`)
+    ElMessage.success(parts.join('，'))
+    if (result.failed.length) {
+      // 逐条原因：不吞掉，用户才知道哪几份为什么没撤
+      await ElMessageBox.alert(
+        result.failed
+          .map((item) => `${item.name ?? `#${item.archive_id}`}：${item.reason}`)
+          .join('\n'),
+        '部分档案未取消分配',
+        { type: 'warning', confirmButtonText: '知道了' },
+      )
+    }
+    selection.value = []
+    await load()
+  } catch (err) {
+    notifyError(err instanceof Error ? err.message : '批量取消分配失败')
+  } finally {
+    batchUnassigning.value = false
+  }
+}
+
 function resetAssignState(): void {
   assignRow.value = null
   assignBatchRows.value = []
@@ -1356,9 +1388,14 @@ const assignScope = computed(() => {
       : []
   const deptIds = new Set(rows.map((item) => item.department_id ?? null))
   const collegeIds = new Set(rows.map((item) => item.college_id ?? null))
+  const departmentId = deptIds.size === 1 ? ([...deptIds][0] ?? null) : null
+  const collegeId = collegeIds.size === 1 ? ([...collegeIds][0] ?? null) : null
   return {
-    departmentId: deptIds.size === 1 ? ([...deptIds][0] ?? null) : null,
-    collegeId: collegeIds.size === 1 ? ([...collegeIds][0] ?? null) : null,
+    // Phase 314：**院系级档案**（department_id === college_id）不能按"教研室"过滤 ——
+    // 院系节点下没有人，候选列表会一直「暂无可选人员」。
+    // 这种情况只传 collegeId，由后端按操作人的数据范围收口（教研室管理员只能看到本室的人）。
+    departmentId: departmentId != null && departmentId === collegeId ? null : departmentId,
+    collegeId,
   }
 })
 
@@ -1631,6 +1668,7 @@ async function onExport(): Promise<void> {
             {{ advancedOpen ? '收起高级' : '高级搜索' }}
           </el-button>
           <el-button @click="onExport">导出</el-button>
+          <!-- Phase 321：备份 / 还原已独立成左侧「备份与还原」页，工具栏不再放入口 -->
           <!--
             Phase 227（2026-11-19 用户口径）：勾选多条 → 一次分给同一位老师。
             计数用 `assignableSelection` 而不是 `selection`：勾了审核中的行不该算进「能分几项」。
@@ -1647,6 +1685,17 @@ async function onExport(): Promise<void> {
           <el-button :disabled="!selection.length" @click="onBatchDownload">
             批量下载{{ selection.length ? `（${selection.length}）` : '' }}
           </el-button>
+          <!-- Phase 268（2026-12-03 用户口径）：批量取消分配 —— 把勾选的档案退回未分配池 -->
+          <el-button
+            v-if="canBatchUnassign"
+            type="warning"
+            plain
+            :disabled="!unassignableSelection.length"
+            :loading="batchUnassigning"
+            @click="onBatchUnassign"
+          >
+            批量取消分配{{ unassignableSelection.length ? `（${unassignableSelection.length}）` : '' }}
+          </el-button>
           <el-button
             v-if="canBatchDeleteArchives"
             type="danger"
@@ -1656,15 +1705,8 @@ async function onExport(): Promise<void> {
           >
             批量删除{{ selection.length ? `（${selection.length}）` : '' }}
           </el-button>
-          <el-button
-            v-if="canBatchPurgeArchives"
-            type="danger"
-            plain
-            :disabled="!selection.length"
-            @click="onBatchPurge"
-          >
-            批量永久删除{{ selection.length ? `（${selection.length}）` : '' }}
-          </el-button>
+          <!-- Phase 274（2026-12-03 用户口径）：「批量永久删除」整体下线 ——
+               永久删除只剩行内单条（`onPurge`），批量清理不再从这里做。 -->
           <!--
             Phase 228（2026-11-20 用户口径）：**去掉「上传档案」按钮**。
             用户原话：「那个功能是在具体档案中实现的」—— 档案材料的上传入口在
@@ -1813,6 +1855,8 @@ async function onExport(): Promise<void> {
           :status-tag="
             row.assign_status === 'unassigned' ? 'warning' : statusTag(row.status, row.review_kind)
           "
+          :status-effect="row.assign_status === 'unassigned' ? 'light' : archiveStatusTagEffect(row.status)"
+          :status-struck="row.assign_status !== 'unassigned' && isVoidStatus(row.status)"
           :meta-items="archiveCardMeta(row)"
           :clickable="false"
           @select="toggleSelect(row, $event)"
@@ -1891,14 +1935,12 @@ async function onExport(): Promise<void> {
         <p v-if="!loading && !rows.length" class="empty-hint">暂无符合条件的档案</p>
       </div>
 
-      <el-pagination
-        v-model:current-page="page"
-        v-model:page-size="pageSize"
+      <!-- Phase 343：翻页 / 换每页条数都要重查（服务端分页）；TablePager 保证一次切换只通知一次 -->
+      <TablePager
+        v-model:page="page"
         :total="total"
-        layout="total, sizes, prev, pager, next"
-        :page-sizes="[20, 50, 100]"
-        @current-change="load()"
-        @size-change="load()"
+        @update:page="load()"
+        @update:page-size="load()"
       />
     </el-card>
 

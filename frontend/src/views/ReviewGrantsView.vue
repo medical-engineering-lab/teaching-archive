@@ -17,6 +17,9 @@ import RoleTag from '@/components/RoleTag.vue'
 import { notifyError } from '@/utils/notify'
 import { debouncedRefresh, onRealtime, onRealtimeReady } from '@/utils/realtime'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { filterRowsByKeyword, useClientTableSort } from '@/composables/useTableSort'
+import TablePager from '@/components/TablePager.vue'
 
 const authStore = useAuthStore()
 const canManage = computed(() => authStore.hasPermission('review:grant:manage'))
@@ -107,6 +110,24 @@ const reviewerGroups = computed<ReviewerGroup[]>(() => {
   }
   return groups
 })
+
+/** Phase 348：审核授权表全量排序 + 搜索后再分页切片。 */
+const { onSortChange: onGrantSortChange, sortedRows: sortedGrantGroups } =
+  useClientTableSort<ReviewerGroup>(reviewerGroups, {
+    sortKeyOf: (prop) =>
+      prop === 'name'
+        ? (row) => row.name
+        : prop === 'active'
+          ? (row) => row.active
+          : undefined,
+  })
+const grantKeyword = ref('')
+const filteredGrantGroups = computed(() =>
+  filterRowsByKeyword(sortedGrantGroups.value, grantKeyword.value, ['name']),
+)
+const { page: grantsPage, pageRows: grantPageRows } = usePagedRows(
+  () => filteredGrantGroups.value,
+)
 
 /** 按学院层 / 教研室层分别出标签：学院层标签只在确有学院层授权时出现。 */
 function buildScopeTags(group: ReviewerGroup): ScopeTag[] {
@@ -518,8 +539,24 @@ function scopeLabel(row: ReviewGrant): string {
       title="学院配置只审教研室管理员；教研室配置审该室教师（该室未配置时教师提交上溯学院审核）。院系管理员与超管提交免审直通；未配置任何授权的范围直接归档、无需审核。同一条授权同时管：任务项、手动上传归档、档案修改、档案删除。"
       style="margin-bottom: 12px"
     />
-    <el-table v-loading="loading" :data="reviewerGroups" border size="small">
-      <el-table-column label="审核人" width="180">
+    <div class="grant-toolbar">
+      <el-input
+        v-model="grantKeyword"
+        clearable
+        size="small"
+        placeholder="搜索审核人"
+        style="width: 220px"
+      />
+      <span class="grant-count">共 {{ filteredGrantGroups.length }} 人</span>
+    </div>
+    <el-table
+      v-loading="loading"
+      :data="grantPageRows"
+      border
+      size="small"
+      @sort-change="onGrantSortChange"
+    >
+      <el-table-column prop="name" label="审核人" width="180" sortable="custom">
         <template #default="{ row }">
           <span class="person-cell">
             {{ row.name }}
@@ -544,7 +581,7 @@ function scopeLabel(row: ReviewGrant): string {
           </div>
         </template>
       </el-table-column>
-      <el-table-column label="状态" width="90">
+      <el-table-column prop="active" label="状态" width="90" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" :type="row.active ? 'success' : 'info'">
             {{ row.active ? '启用' : '停用' }}
@@ -558,6 +595,7 @@ function scopeLabel(row: ReviewGrant): string {
         </template>
       </el-table-column>
     </el-table>
+    <TablePager v-model:page="grantsPage" :total="filteredGrantGroups.length" />
   </el-card>
 
   <AppFormDialog v-model="dialogVisible" :title="editingId ? '编辑审核配置' : '新增审核配置'" width="640px">
@@ -733,5 +771,18 @@ function scopeLabel(row: ReviewGrant): string {
   display: flex;
   align-items: center;
   justify-content: space-between;
+}
+
+/* Phase 348：审核授权表搜索条 */
+.grant-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+}
+
+.grant-count {
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
 }
 </style>

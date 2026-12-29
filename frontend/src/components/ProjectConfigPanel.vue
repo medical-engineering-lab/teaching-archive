@@ -183,6 +183,14 @@ const selectedProjects = computed(
 )
 
 const lockedFormIds = computed(() => selectedProjects.value?.form_ids ?? [])
+
+/**
+ * Phase 269（2026-12-03 用户报的问题）：选中的项目**已撤销**（`status='void'`）时整块只读。
+ *
+ * 后端 `configure_project` 已经挡 void（之前漏了，见那边的注释），但界面还让人点保存 →
+ * 点完才弹「当前状态（void）不再允许改配置」。这里提前收口：提示 + 禁用保存。
+ */
+const isSelectedVoid = computed(() => String(selectedProjects.value?.status ?? '') === 'void')
 /** 截止日期：自建项目可改，学院下发的锁死。 */
 const configDeadline = ref<string>('')
 
@@ -434,6 +442,15 @@ onMounted(async () => {
 <template>
   <div class="project-config">
     <el-alert
+      v-if="isSelectedVoid"
+      type="warning"
+      :closable="false"
+      show-icon
+      title="该项目已撤销：只能查看，不能再配表 / 配人。需要继续维护请让学院重新下发。"
+      class="config-alert"
+    />
+    <el-alert
+      v-else
       type="info"
       :closable="false"
       show-icon
@@ -622,11 +639,12 @@ onMounted(async () => {
         <el-button
           type="primary"
           :loading="submitting"
-          :disabled="!canConfig"
+          :disabled="!canConfig || isSelectedVoid"
           @click="submitConfig"
         >
           保存配置
         </el-button>
+        <span v-if="isSelectedVoid" class="muted-inline">项目已撤销，不能再保存配置</span>
       </div>
     </div>
 
@@ -710,6 +728,13 @@ onMounted(async () => {
 </template>
 
 <style scoped>
+/* Phase 269：保存按钮旁的只读说明 */
+.muted-inline {
+  margin-left: 8px;
+  font-size: 12px;
+  color: var(--el-text-color-secondary);
+}
+
 .config-alert {
   margin-bottom: 12px;
 }

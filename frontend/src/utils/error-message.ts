@@ -19,6 +19,7 @@ export function messageForCode(code: number, fallback?: string): string {
   if (code === 40300 || code === 40301 || code === 40302) return '无权限访问该资源'
   if (code === 40100 || code === 40102 || code === 40103) return '登录状态已失效，请重新登录'
   if (code === 40101) return '用户名或密码错误'
+  if (code === 40106) return '该账号已在其他终端登录，请重新登录'
   if (code === 40105) return '登录失败次数过多，请稍后再试'
   // Phase 92 §3：**只有真 403 才说「无权限」**；400 / 404 一律**透出后端原文** ——
   // 后端为「状态类」失败（如材料缺可填写实例）写的是可执行的人话，吞成

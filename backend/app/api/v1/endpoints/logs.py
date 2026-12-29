@@ -42,6 +42,8 @@ async def list_operation_logs(
     request_id: str | None = Query(None, max_length=64),
     start_time: dt.datetime | None = Query(None),
     end_time: dt.datetime | None = Query(None),
+    sort_by: str = Query("id", max_length=32, description="排序字段，见 log_repository.SORTABLE_OPERATION_COLUMNS"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     page_info: tuple[int, int] = Depends(pagination_params),
     session=Depends(get_session),
     principal: Principal = Depends(_view_checker),
@@ -60,6 +62,8 @@ async def list_operation_logs(
         start_time=start_time,
         end_time=end_time,
         request_id=request_id,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     return paginated(items, total, page, page_size)
 
@@ -80,6 +84,8 @@ async def list_login_logs(
     result: str | None = Query(None, pattern="^(SUCCESS|FAILED)$"),
     start_time: dt.datetime | None = Query(None),
     end_time: dt.datetime | None = Query(None),
+    sort_by: str = Query("id", max_length=32, description="排序字段，见 log_repository.SORTABLE_LOGIN_COLUMNS"),
+    sort_order: str = Query("desc", pattern="^(asc|desc)$"),
     page_info: tuple[int, int] = Depends(pagination_params),
     session=Depends(get_session),
     principal: Principal = Depends(_view_checker),
@@ -94,6 +100,8 @@ async def list_login_logs(
         result=result,
         start_time=start_time,
         end_time=end_time,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     return paginated(items, total, page, page_size)
 

@@ -4,9 +4,19 @@ import { ElMessage, ElMessageBox } from 'element-plus'
 import { listSystemConfigs, resetSystemConfig, updateSystemConfig, type SystemConfigRow } from '@/api/admin'
 import { notifyError } from '@/utils/notify'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import { orderFromElement, type SortChangeEvent } from '@/composables/useTableSort'
 
 const configs = ref<SystemConfigRow[]>([])
 const loading = ref(false)
+/** Phase 348：分组配置表按组内全量排序 + 关键字筛选。 */
+const keyword = ref('')
+const sortProp = ref<string | null>(null)
+const sortOrder = ref<'asc' | 'desc'>('asc')
+function onConfigSortChange({ prop, order }: SortChangeEvent): void {
+  const normalized = orderFromElement(order)
+  sortProp.value = normalized ? prop : null
+  if (normalized) sortOrder.value = normalized
+}
 const editing = ref<SystemConfigRow | null>(null)
 const draft = ref<unknown>(null)
 const dialogVisible = ref(false)
@@ -36,7 +46,22 @@ const GROUP_LABELS: Record<string, string> = {
 const groups = computed(() => [...new Set(configs.value.map((item) => item.config_group))])
 
 function itemsOf(group: string): SystemConfigRow[] {
-  return configs.value.filter((item) => item.config_group === group)
+  const kw = keyword.value.trim().toLowerCase()
+  let rows = configs.value.filter((item) => item.config_group === group)
+  if (kw) {
+    rows = rows.filter((item) =>
+      `${item.config_key} ${item.description}`.toLowerCase().includes(kw),
+    )
+  }
+  if (!sortProp.value) return rows
+  const key = sortProp.value as keyof SystemConfigRow
+  const dir = sortOrder.value === 'asc' ? 1 : -1
+  return [...rows].sort((a, b) => {
+    const av = a[key]
+    const bv = b[key]
+    if (typeof av === 'number' && typeof bv === 'number') return (av - bv) * dir
+    return String(av ?? '').localeCompare(String(bv ?? ''), 'zh-Hans-CN', { numeric: true }) * dir
+  })
 }
 
 function openEdit(row: SystemConfigRow): void {
@@ -81,11 +106,20 @@ async function onReset(row: SystemConfigRow): Promise<void> {
 
 <template>
   <div class="tams-page" v-loading="loading">
+    <div class="config-toolbar">
+      <el-input
+        v-model="keyword"
+        clearable
+        size="small"
+        placeholder="搜索配置键 / 说明"
+        style="width: 260px"
+      />
+    </div>
     <el-card v-for="group in groups" :key="group" shadow="never" class="tams-card">
       <template #header>{{ GROUP_LABELS[group] ?? group }}</template>
-      <el-table :data="itemsOf(group)" border size="small">
-        <el-table-column prop="config_key" label="配置键" width="260" />
-        <el-table-column prop="description" label="说明" min-width="220" />
+      <el-table :data="itemsOf(group)" border size="small" @sort-change="onConfigSortChange">
+        <el-table-column prop="config_key" label="配置键" width="260" sortable="custom" />
+        <el-table-column prop="description" label="说明" min-width="220" sortable="custom" />
         <el-table-column label="生效值" width="220">
           <template #default="{ row }">
             <span>{{ Array.isArray(row.value) ? row.value.join(', ') : String(row.value) }}</span>
@@ -146,3 +180,12 @@ async function onReset(row: SystemConfigRow): Promise<void> {
     </AppFormDialog>
   </div>
 </template>
+
+<style scoped>
+/* Phase 348：配置表全局搜索条 */
+.config-toolbar {
+  display: flex;
+  justify-content: flex-end;
+  margin-bottom: 10px;
+}
+</style>

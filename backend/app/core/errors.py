@@ -31,6 +31,7 @@ class ErrorCode(IntEnum):
     TOKEN_REVOKED = 40103
     ACCOUNT_DISABLED = 40104
     LOGIN_LOCKED = 40105
+    SESSION_REPLACED = 40106
 
     # 403 权限与数据范围
     FORBIDDEN = 40300

@@ -26,6 +26,16 @@ from app.core.security import (
 from app.models.enums import LoginEventType, ResultType
 from app.repositories import identity_repository as repo
 from app.services import system_config_service
+from app.core.session_store import (
+    current_session,
+    bind_refresh_jti,
+    bind_session,
+    clear_refresh_jti,
+    clear_session,
+    new_session_id,
+    session_of_refresh,
+    touch_session,
+)
 
 logger = get_logger(__name__)
 
@@ -103,13 +113,18 @@ async def authenticate(
         raise unauthorized("用户名或密码错误", ErrorCode.INVALID_CREDENTIALS)
 
     principal = build_principal(user)
-    access_token = create_access_token(
-        user_id=user.id, password_version=principal.password_version
-    )
+
+    # 单点登录：新登录先撤销该用户全部旧会话，再登记新的 sid。
+    # 旧 Access Token 因 sid 与 Redis 当前值不符立即失效（旧 Refresh 也已撤销）。
+    await repo.revoke_all_user_refresh_tokens(session, user.id)
+    await clear_session(user.id)
+
+    session_id = new_session_id()
+    session_ttl = settings.REFRESH_TOKEN_EXPIRE + 86400
 
     secret = generate_refresh_secret()
     expires_at = _now() + timedelta(seconds=settings.REFRESH_TOKEN_EXPIRE)
-    await repo.create_refresh_token(
+    record = await repo.create_refresh_token(
         session,
         user_id=user.id,
         token_hash=hash_refresh_token(secret),
@@ -117,6 +132,17 @@ async def authenticate(
         device_id=device_id,
         request_ip=ip,
         user_agent=ua,
+    )
+    access_token = create_access_token(
+        user_id=user.id,
+        password_version=principal.password_version,
+        session_id=session_id,
+    )
+    await bind_session(
+        user_id=user.id,
+        session_id=session_id,
+        refresh_jti=str(record.jti),
+        ttl=session_ttl,
     )
     user.last_login_at = _now()
     await session.flush()
@@ -171,9 +197,21 @@ async def refresh(
         await repo.revoke_refresh_token(session, record)
         raise unauthorized("账号不可用", ErrorCode.ACCOUNT_DISABLED)
 
+    # 单点登录：Refresh 也必须属于当前会话，否则被新登录挤掉的旧终端
+    # 不能靠 Cookie 悄悄续命。轮换时沿用同一个 sid，避免同终端多标签页互相踢。
+    session_id = await session_of_refresh(str(record.jti))
+    active = await current_session(user.id)
+    if session_id and active and active != session_id:
+        raise unauthorized("该账号已在其他终端登录，请重新登录", ErrorCode.SESSION_REPLACED)
+    session_ttl = settings.REFRESH_TOKEN_EXPIRE + 86400
+    if not session_id:
+        session_id = new_session_id()  # 上线前的旧 Refresh：本次轮换后纳入单点管理
+
     principal = build_principal(user)
     access_token = create_access_token(
-        user_id=user.id, password_version=principal.password_version
+        user_id=user.id,
+        password_version=principal.password_version,
+        session_id=session_id,
     )
 
     new_secret = generate_refresh_secret()
@@ -189,6 +227,11 @@ async def refresh(
     )
     await repo.revoke_refresh_token(session, record, replaced_by_id=new_record.id)
     await session.flush()
+    await bind_refresh_jti(
+        refresh_jti=str(new_record.jti), session_id=session_id, ttl=session_ttl
+    )
+    await touch_session(user_id=user.id, session_id=session_id, ttl=session_ttl)
+    await clear_refresh_jti(str(record.jti))
 
     await repo.create_login_log(
         session,
@@ -223,6 +266,11 @@ async def logout(
     user_id = None
     if record is not None:
         await repo.revoke_refresh_token(session, record)
+        session_id = await session_of_refresh(str(record.jti))
+        await clear_refresh_jti(str(record.jti))
+        # 只清「本终端」的会话：若账号已被新登录挤掉，不要误清新会话。
+        if session_id and await current_session(record.user_id) == session_id:
+            await clear_session(record.user_id)
         user = await repo.get_user_with_roles_permissions(session, record.user_id)
         if user is not None:
             username = user.username
@@ -269,6 +317,7 @@ async def change_password(
 
     # 撤销全部刷新令牌：旧 Access 令牌因密码版本不符也将被拒绝。
     revoked = await repo.revoke_all_user_refresh_tokens(session, principal.user_id)
+    await clear_session(principal.user_id)
     logger.info(
         "password_changed",
         extra={"user_id": principal.user_id, "revoked_sessions": revoked},

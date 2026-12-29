@@ -75,6 +75,12 @@ SUPER_ROLE = "SUPER_ADMIN"
 ROLE_MANAGE_RANK: dict[str, int] = {
     SUPER_ROLE: 100,
     "COLLEGE_ADMIN": 80,
+    # Phase 346：档案检查取 70（**高于教研室管理员 60**）。
+    # 它本身没有人员管理权限，但数据范围是 COLLEGE —— 若降级到 60 以下，
+    # 教研室主任就能把「档案检查」授给自己教研室的人，等于绕过学院管理员把
+    # 一个教师账号的可见范围放大到全院，属于提权。分级到 70 后只有
+    # 学院管理员（80）与超管（100）能授予。
+    "ARCHIVE_INSPECTOR": 70,
     "DEPARTMENT_ADMIN": 60,
     "TEACHER": 10,
 }
@@ -373,10 +379,27 @@ async def _ensure_assignable(
     if principal.is_super:
         return
     own = set(principal.permissions)
+    # Phase 308（2026-12-04 用户口径「需要各院系管理员改角色的权限」）：
+    # 内置角色按**等级**判断 —— 能授予比自己低一级的（学院管理员 → 教研室管理员 / 教师），
+    # 不再用"权限必须是我子集"卡住：教研室管理员有几个职责专属权限
+    # （`maintenance:assign` / `maintenance:configure` / `archive:amend` …）学院管理员没有，
+    # 子集校验会把正常授权误判成越权。
+    principal_rank = max(
+        (ROLE_MANAGE_RANK[code] for code in set(principal.roles) if code in ROLE_MANAGE_RANK),
+        default=None,
+    )
     for role in roles:
         # 2026-10-05：最低权限角色（TEACHER）是**基线角色** —— 上级管理员
         # 本就应该能给自己管理下的人建教师账号，不应因个别码（如 notification:view）不在自己集合里而被拦。
         if str(role.code) == "TEACHER":
+            continue
+        target_rank = ROLE_MANAGE_RANK.get(str(role.code))
+        if principal_rank is not None and target_rank is not None:
+            if target_rank >= principal_rank:
+                # 平级/更高级内置角色一律不给（防平级提权：学院管理员不能互相授「学院管理员」）
+                raise forbidden(
+                    "不能授予同级或更高权限的角色", ErrorCode.PERMISSION_DENIED
+                )
             continue
         for permission in await role_repository.permissions_for_role(session, role.id):
             if permission.code not in own:
@@ -497,6 +520,8 @@ async def list_users(
     role_code: str | None = None,
     page: int = 1,
     page_size: int = 20,
+    sort_by: str = "id",
+    sort_order: str = "asc",
 ) -> tuple[list[UserRead], int]:
     scope = user_scope_filter(principal)
     # 显式组织筛选与数据范围取交集：范围外的筛选结果为空。
@@ -517,6 +542,8 @@ async def list_users(
         role_code=role_code,
         page=page,
         page_size=page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
         **filters,
     )
     roles_map = await user_repository.roles_for_users(session, [u.id for u in items])
@@ -628,6 +655,18 @@ async def update_user(
     _ensure_user_manage_scope(principal, user)
     await _ensure_not_higher_privilege(session, principal, user)
     data = payload.model_dump(exclude_unset=True)
+    # Phase 284：用户名（登录名）也可改 —— 改之前先做唯一性校验，撞了直接 409
+    if "username" in data and data.get("username") is not None:
+        new_username = str(data["username"]).strip()
+        if not new_username:
+            data.pop("username")
+        elif new_username != user.username:
+            existing = await user_repository.get_active_by_username(session, new_username)
+            if existing is not None and int(existing.id) != int(user.id):
+                raise conflict("用户名已存在", ErrorCode.DUPLICATE_KEY)
+            data["username"] = new_username
+        else:
+            data.pop("username")
     if "employee_no" in data and data["employee_no"] is not None:
         existing = await user_repository.get_active_by_employee_no(
             session, data["employee_no"], exclude_id=user.id

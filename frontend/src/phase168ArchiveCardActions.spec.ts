@@ -54,12 +54,15 @@ describe('Phase 195：管理端档案卡片', () => {
     expect(CENTER).toContain('batchDeleteArchives(')
   })
 
-  it('永久删除只读取后端 can_purge，并支持批量永久删除', () => {
+  it('永久删除只读取后端 can_purge（Phase 274 起只剩行内单条，批量入口下线）', () => {
     expect(CENTER).toContain('return Boolean(row.deleted_at && row.can_purge)')
     expect(CENTER).toContain('canPurgeDeleted(row)')
-    expect(CENTER).toContain('async function onBatchPurge()')
-    expect(CENTER).toContain('batchPurgeArchives(')
-    expect(CENTER).toContain('批量永久删除')
+    expect(CENTER).toContain('async function onPurge(')
+    // 「批量永久删除」按钮 / 处理函数 / API 调用都已从页面移除
+    expect(CENTER).not.toContain('onBatchPurge')
+    // 注释里仍会提到这个词（说明下线原因），所以只钉按钮模板
+    expect(CENTER).not.toContain('批量永久删除{{')
+    expect(CENTER).not.toContain('batchPurgeArchives(')
   })
 
   it('无可用动作时显示原因提示，不留空操作区', () => {
@@ -74,12 +77,14 @@ describe('Phase 195：管理端档案卡片', () => {
     expect(renderArea(DRAWER)).not.toContain('beforeCloseAsync')
   })
 })
-describe('Phase 191：教师端档案卡片（保持原能力）', () => {
+describe('Phase 191 / Phase 244：教师端档案卡片（能力不变）', () => {
   it('已归档只保留下载；未归档负责人可撤销', () => {
     const tpl = renderArea(TEACHER)
     expect(tpl).toContain('data-action="download"')
     expect(tpl).toContain('data-action="revoke"')
-    expect(tpl).toContain('row.item.can_revoke_archive')
+    // Phase 244：四页签合并成 MyArchiveRow 后，能力位仍在行上（后端给，前端不自己判状态）
+    expect(tpl).toContain('v-if="row.canRevoke"')
+    expect(tpl).toContain('v-if="row.canDownload"')
     expect(tpl).not.toContain('删除')
     expect(tpl).not.toContain('申请删除')
     expect(TEACHER).not.toContain('deleteArchiveWithConfirm')

@@ -37,6 +37,9 @@ import { type FormInstance } from '@/api/forms'
 import { downloadMaterialFile, previewMaterialPdf } from '@/api/archiveEntries'
 import { formatAttachmentSize } from '@/utils/attachment'
 import { saveBlob } from '@/utils/download'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { filterRowsByKeyword, useClientTableSort } from '@/composables/useTableSort'
+import TablePager from '@/components/TablePager.vue'
 import { usePdfPreview } from '@/composables/usePdfPreview'
 import { useAuthStore } from '@/stores/auth'
 // Phase 161：实时订阅 / 标脏 / TTL / 合并刷新统一由查询层接管（页面不再自己 onRealtime）
@@ -75,6 +78,8 @@ const route = useRoute()
 const router = useRouter()
 
 const isCollege = computed(() => authStore.roles.includes('COLLEGE_ADMIN'))
+/** 超管（只有它还留着「维护档案配置」页签；学院管理员 2026-12-03 起没有）。 */
+const isSuper = computed(() => authStore.profile.isSuper === true)
 const isDepartment = computed(() => authStore.roles.includes('DEPARTMENT_ADMIN'))
 const canProjectView = computed(() => authStore.hasPermission('maintenance:project:view'))
 /**
@@ -297,7 +302,7 @@ const tab = ref<string>(
   (() => {
     const wanted = LEGACY_TABS[requestedTab] ?? requestedTab
     if (wanted === 'projects' && canProjectView.value && !isDepartment.value) return 'projects'
-    if (wanted === 'maintenance-config' && isCollege.value && canProjectView.value) {
+    if (wanted === 'maintenance-config' && isSuper.value && canProjectView.value) {
       return 'maintenance-config'
     }
     if (wanted === 'current-year' && canCurrentYear.value) return 'current-year'
@@ -309,6 +314,33 @@ const tab = ref<string>(
 /** 待我审核：数据来自「我的任务」（服务端已按审核授权收口）。 */
 const reviewArchives = ref<ArchiveRow[]>([])
 const reviewArchiveIds = computed(() => reviewArchives.value.map((row) => row.id))
+/**
+ * Phase 348：待我审核是全量下拉 + 前端切片分页 → 列排序 / 关键字筛选都作用于**全量行**，
+ * 避免只排当前 20 行造成的错序。
+ */
+const reviewKeyword = ref('')
+const { onSortChange: onReviewSortChange, sortedRows: sortedReviewArchives } =
+  useClientTableSort(reviewArchives, {
+    sortKeyOf: (prop) =>
+      prop === 'submitter_name'
+        ? (row) => row.submitter_name ?? row.uploader_name ?? ''
+        : undefined,
+  })
+const filteredReviewArchives = computed(() =>
+  filterRowsByKeyword(sortedReviewArchives.value, reviewKeyword.value, [
+    'name',
+    'archive_no',
+    'submitter_name',
+    'uploader_name',
+  ]),
+)
+/** 待我审核表格分页（2026-12-22：院系管理员所有表格都要分页）。 */
+const { page: reviewPage, pageRows: reviewPageRows } = usePagedRows(
+  () => filteredReviewArchives.value,
+)
+watch(reviewKeyword, () => {
+  reviewPage.value = 1
+})
 
 /**
  * Phase 161：**页签级新鲜度**（keep-alive 页签的统一模型）。
@@ -478,7 +510,9 @@ const availableTabs = computed<string[]>(() => {
   // 2026-11-20 用户裁决：教研室主任既没有「项目档案」，也没有「维护档案配置」
   if (canProjectView.value && !isDepartment.value) names.push('projects')
   if (canCurrentYear.value) names.push('current-year')
-  if (isCollege.value && canProjectView.value) names.push('maintenance-config')
+  // 2026-12-03 用户口径：「院系管理员的维护档案配置功能去掉」——
+  // 这个页签只保留给超管（系统兜底），学院管理员不再有入口。
+  if (isSuper.value && canProjectView.value) names.push('maintenance-config')
   if (canSelfMaintain.value) names.push('my-maintenance')
   if (canArchiveReview.value) names.push('review')
   return names
@@ -1106,7 +1140,11 @@ onBeforeUnmount(() => {
               （学院看不到自己刚下发的项目，故不按「我发布的」判，见 `refreshDots`）。
             -->
             <span class="tab-label">
-              项目档案
+              <!--
+                Phase 342（2026-12-05 用户口径）：「项目档案」→「**项目发布**」。
+                只改**文案**，`name="projects"` 深链 / 能力位 / 兜底逻辑一律不动（`phase232` 有钉）。
+              -->
+              项目发布
               <TabDot :show="dots.project" />
             </span>
           </template>
@@ -1143,7 +1181,7 @@ onBeforeUnmount(() => {
           Phase 43：**维护档案配置** —— 学院（本院教研室/教师）与教研室（本室教师）
           各一个入口，配置日常维护项（不依赖学院项目）。教师端不出现（按角色 v-if）。
         -->
-        <el-tab-pane v-if="isCollege && canProjectView" name="maintenance-config">
+        <el-tab-pane v-if="isSuper && canProjectView" name="maintenance-config">
           <template #label>
             <!-- Phase 158：有新配置（更大的 archive_id）→ 小圆点；进入即灭 -->
             <span class="tab-label">
@@ -1175,12 +1213,29 @@ onBeforeUnmount(() => {
           </template>
           <!-- Phase 161：首次加载盖一层 loading；后台刷新（已有旧数据）不遮罩，只更新内容 -->
           <div v-loading="reviewLoading" class="review-list">
+            <!-- Phase 348：审核表格搜索筛选（名称 / 编号 / 提交人）+ 列头排序 -->
+            <div v-if="reviewArchives.length > 0" class="review-toolbar">
+              <el-input
+                v-model="reviewKeyword"
+                clearable
+                size="small"
+                placeholder="搜索档案名称 / 编号 / 提交人"
+                style="width: 280px"
+              />
+            </div>
             <el-empty
               v-if="reviewArchives.length === 0"
               description="当前没有待你审核的项目档案（维护档案免审直通，不进待审）"
               :image-size="60"
             />
-            <el-table v-else :data="reviewArchives" border size="small" max-height="420">
+            <el-table
+              v-else
+              :data="reviewPageRows"
+              border
+              size="small"
+              max-height="420"
+              @sort-change="onReviewSortChange"
+            >
               <el-table-column label="类型" width="140">
                 <template #default="{ row }">
                   <el-tag
@@ -1197,9 +1252,9 @@ onBeforeUnmount(() => {
                   </el-tag>
                 </template>
               </el-table-column>
-              <el-table-column prop="archive_no" label="档案编号" width="180" show-overflow-tooltip />
-              <el-table-column prop="name" label="档案名称" min-width="220" show-overflow-tooltip />
-              <el-table-column label="提交人" width="160">
+              <el-table-column prop="archive_no" label="档案编号" width="180" show-overflow-tooltip sortable="custom" />
+              <el-table-column prop="name" label="档案名称" min-width="220" show-overflow-tooltip sortable="custom" />
+              <el-table-column prop="submitter_name" label="提交人" width="160" sortable="custom">
                 <template #default="{ row }">
                   <span class="person-cell">
                     <!-- 2026-10-05 修复：项目档案由负责人提交，提交人 ≠ 建档人（uploader） -->
@@ -1214,7 +1269,7 @@ onBeforeUnmount(() => {
                   </span>
                 </template>
               </el-table-column>
-              <el-table-column label="提交时间" width="170">
+              <el-table-column prop="updated_at" label="提交时间" width="170" sortable="custom">
                 <template #default="{ row }">{{ formatTime((row as ArchiveRow).updated_at ?? null) }}</template>
               </el-table-column>
               <el-table-column label="操作" width="100" fixed="right">
@@ -1223,6 +1278,7 @@ onBeforeUnmount(() => {
                 </template>
               </el-table-column>
             </el-table>
+            <TablePager v-model:page="reviewPage" :total="filteredReviewArchives.length" />
           </div>
         </el-tab-pane>
       </el-tabs>
@@ -1865,6 +1921,14 @@ onBeforeUnmount(() => {
 
 .review-reject-reason {
   margin-top: 10px;
+}
+
+/* Phase 348：待我审核表格的搜索条 */
+.review-toolbar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
 }
 
 </style>

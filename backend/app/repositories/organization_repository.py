@@ -27,6 +27,7 @@ def _org_query(
     parent_id: int | None = None,
     allowed_ids: list[int] | None = None,
     scope_org_ids: list[int] | None = None,
+    kind: str | None = None,
 ) -> Select[tuple[Department]]:
     """构造组织查询：始终排除软删除。
 
@@ -44,6 +45,9 @@ def _org_query(
         stmt = stmt.where(or_(Department.name.ilike(like), Department.code.ilike(like)))
     if status is not None:
         stmt = stmt.where(Department.status == status)
+    if kind:
+        # Phase 307：按机构类型筛（TEACHING 教研室 / FUNCTIONAL 职能部门）
+        stmt = stmt.where(Department.kind == str(kind))
     if parent_id is not None:
         stmt = stmt.where(Department.parent_id == parent_id)
     if allowed_ids is not None:
@@ -98,6 +102,7 @@ async def list_organizations(
     parent_id: int | None = None,
     allowed_ids: list[int] | None = None,
     scope_org_ids: list[int] | None = None,
+    kind: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> tuple[list[Department], int]:
@@ -109,6 +114,7 @@ async def list_organizations(
         parent_id=parent_id,
         allowed_ids=allowed_ids,
         scope_org_ids=scope_org_ids,
+        kind=kind,
     )
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     page_stmt = stmt.offset((page - 1) * page_size).limit(page_size)

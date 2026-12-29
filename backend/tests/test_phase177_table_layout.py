@@ -515,7 +515,11 @@ def test_pdf_layer_routes_fillable_vs_blank(monkeypatch) -> None:
 
 
 def test_pdf_layer_fills_batch5_bindings(monkeypatch) -> None:
-    """第 5 批的 9 张表（含 42/43/11/19/79-1/79-2）都应走**真实填充**验收路径。"""
+    """第 5 批的 7 张表（42/43/11/19 + 38/40/78）走**真实填充**验收路径。
+
+    Phase 258：79-1/79-2 转成 repeating 后**不再有单元格绑定**（原来那批按播种 key 写的
+    绑定从没命中过库里的 col2…col7），统一走合成版式 → 归到"空模板"那条验收路径。
+    """
     import scripts.verify_pdf_layouts as verify
 
     calls: list[str] = []
@@ -526,9 +530,9 @@ def test_pdf_layer_fills_batch5_bindings(monkeypatch) -> None:
 
     monkeypatch.setattr(verify, "pdf_problems", fake_fill)
     monkeypatch.setattr(verify, "pdf_problems_blank", lambda *_a, **_k: pytest.fail("不该走空模板"))
-    for form_no in ("38", "40", "78", "42", "43", "11", "19", "79-1", "79-2"):
+    for form_no in ("38", "40", "78", "42", "43", "11", "19"):
         assert verify.pdf_layer_problems(b"x", form_no, timeout=9) == []
-    assert calls == ["38", "40", "78", "42", "43", "11", "19", "79-1", "79-2"]
+    assert calls == ["38", "40", "78", "42", "43", "11", "19"]
 
 
 def test_v1_and_v2_keep_section_properties_last(source_path, jobs) -> None:

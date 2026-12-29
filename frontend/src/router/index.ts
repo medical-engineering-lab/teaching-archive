@@ -39,6 +39,15 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '学院管理员登录', public: true, portalRole: 'COLLEGE_ADMIN' },
       },
       {
+        // Phase 346（2026-12-09）：第 5 个角色入口 —— 档案检查。
+        // 没有这个入口，ARCHIVE_INSPECTOR 账号在「选择登录入口」页无路可走：
+        // LoginView 的 `onSubmit` 会校验 `portalRole` 必须在自己角色里，缺入口 = 根本登不进来。
+        path: 'inspector',
+        name: 'login-inspector',
+        component: () => import('@/views/LoginView.vue'),
+        meta: { title: '档案检查登录', public: true, portalRole: 'ARCHIVE_INSPECTOR' },
+      },
+      {
         path: 'department',
         name: 'login-department',
         component: () => import('@/views/LoginView.vue'),
@@ -75,6 +84,29 @@ const routes: RouteRecordRaw[] = [
         name: 'form-fill',
         component: () => import('@/views/FormFillView.vue'),
         meta: { title: '在线填报' },
+      },
+      {
+        // Phase 327（2026-12-05 用户口径）：统计分析下面的只读「档案检查」
+        // Phase 346：升级为「打分 + 统计」，并开放给新的 ARCHIVE_INSPECTOR 角色
+        path: 'archive-check',
+        name: 'archive-check',
+        component: routeLoaders['/archive-check'],
+        meta: {
+          title: '档案检查',
+          permission: 'archive:view',
+          roles: ['SUPER_ADMIN', 'COLLEGE_ADMIN', 'ARCHIVE_INSPECTOR', 'DEPARTMENT_ADMIN'],
+        },
+      },
+      {
+        // Phase 346：评级统计（从档案检查页右上角「评级统计」进来）
+        path: 'archive-check/stats',
+        name: 'archive-check-stats',
+        component: routeLoaders['/archive-check/stats'],
+        meta: {
+          title: '评级统计',
+          permission: 'archive:check:statistics',
+          roles: ['SUPER_ADMIN', 'COLLEGE_ADMIN', 'ARCHIVE_INSPECTOR'],
+        },
       },
       {
         path: 'archives',
@@ -128,12 +160,33 @@ const routes: RouteRecordRaw[] = [
       { path: 'roles', redirect: { name: 'config-center', query: { tab: 'roles' } } },
       { path: 'review-grants', redirect: { name: 'config-center', query: { tab: 'grants' } } },
       {
+        // Phase 321（2026-12-04 用户口径）：备份/还原从档案中心工具栏独立成一页
+        path: 'backup',
+        name: 'backup',
+        component: routeLoaders['/backup'],
+        meta: {
+          title: '备份与还原',
+          permission: 'archive:update',
+          roles: ['SUPER_ADMIN', 'COLLEGE_ADMIN', 'DEPARTMENT_ADMIN'],
+        },
+      },
+      {
         path: 'config-center',
         name: 'config-center',
         component: routeLoaders['/config-center'],
-        // 2026-09-30：表格库对所有角色开放，页内管理 Tab 再按权限裁剪
-        // Phase 35：标题由「表格库与配置」改为「配置中心」（超管基础配置菜单项同名）
-        meta: { title: '配置中心', permission: 'form:view' },
+        /**
+         * 2026-09-30：表格库对所有角色开放，页内管理 Tab 再按权限裁剪
+         * Phase 35：标题由「表格库与配置」改为「配置中心」（超管基础配置菜单项同名）
+         *
+         * 2026-12-01 用户裁决：「去掉教研室主任的表格配置功能，这个功能归院系管理员和超级管理员」。
+         * 于是用 `roles` **白名单**收口，而不是靠 `form:view` —— 那个码四个角色都有
+         * （教师填报要读表字段），撤掉会把在线填报一起弄坏。教研室主任深链进来跳 403。
+         */
+        meta: {
+          title: '配置中心',
+          permission: 'form:view',
+          roles: ['COLLEGE_ADMIN', 'SUPER_ADMIN'],
+        },
       },
       { path: 'academic-years', redirect: { name: 'config-center', query: { tab: 'years' } } },
       {
@@ -179,7 +232,7 @@ router.beforeEach((to, from) => {
    * 同路由只变 query 不算切换，不起条（否则筛选一改就闪一下）。
    */
   const title = (to.meta.title as string | undefined) ?? ''
-  document.title = title ? `${title} - TAMS` : 'TAMS 教学档案管理系统'
+  document.title = title ? `${title} - 教学档案管理系统` : '教学档案管理系统'
 
   const auth = useAuthStore()
   const isPublic = to.meta.public === true

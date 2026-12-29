@@ -58,8 +58,14 @@ class UserCreate(BaseModel):
 
 
 class UserUpdate(BaseModel):
-    """编辑人员；登录名不可修改，仅提交需要变更的字段。"""
+    """编辑人员：只提交需要变更的字段。
 
+    Phase 284（2026-12-03 用户口径「编辑里需要修改用户名和工号」）：
+    **用户名为登录名，允许修改**（改后要用新用户名登录）；`employee_no` 一并可改。
+    两者都做唯一性校验，重名/重号一律 409。
+    """
+
+    username: str | None = Field(default=None, min_length=3, max_length=50)
     employee_no: str | None = Field(default=None, min_length=1, max_length=50)
     real_name: str | None = Field(default=None, min_length=1, max_length=100)
     gender: Gender | None = None

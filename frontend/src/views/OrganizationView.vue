@@ -25,6 +25,9 @@ import { useAuthStore } from '@/stores/auth'
 import UserSelect from '@/components/UserSelect.vue'
 import { notifyError } from '@/utils/notify'
 import AppFormDialog from '@/components/AppFormDialog.vue'
+import { usePagedRows } from '@/composables/usePagedRows'
+import { useClientTableSort } from '@/composables/useTableSort'
+import TablePager from '@/components/TablePager.vue'
 
 const props = withDefaults(
   defineProps<{
@@ -98,6 +101,10 @@ const visibleRows = computed<OrgTreeRow[]>(() => {
   }
   return rows
 })
+
+/** Phase 348：组织树表列头排序（只重排顶层学院，子节点层级保留；搜索筛选在 visibleRows 已有）。 */
+const { onSortChange: onOrgSortChange, sortedRows: sortedVisibleRows } =
+  useClientTableSort<OrgTreeRow>(visibleRows)
 
 const collegeCount = computed(() => orgTree.value.length)
 const roomCount = computed(() =>
@@ -339,6 +346,7 @@ interface PosRow {
 const posVisible = ref(false)
 const posNode = ref<OrgNode | null>(null)
 const posRows = ref<PosRow[]>([])
+const { page: posPage, pageRows: posPageRows } = usePagedRows(posRows)
 const posLoading = ref(false)
 const posSaving = ref(false)
 
@@ -439,14 +447,15 @@ defineExpose({ reload: load })
 
     <el-table
       v-loading="loading"
-      :data="visibleRows"
+      :data="sortedVisibleRows"
       row-key="id"
       default-expand-all
       :row-class-name="rowClassName"
       stripe
       class="org-table"
+      @sort-change="onOrgSortChange"
     >
-      <el-table-column label="名称" min-width="280">
+      <el-table-column prop="name" label="名称" min-width="280" sortable="custom">
         <template #default="{ row }">
           <div class="org-name-cell">
             <span class="org-type-mark" :class="row.type === 'COLLEGE' ? 'is-college' : 'is-room'">
@@ -462,11 +471,11 @@ defineExpose({ reload: load })
         </template>
       </el-table-column>
 
-      <el-table-column prop="code" label="编码" min-width="150" />
-      <el-table-column label="负责人" min-width="130">
+      <el-table-column prop="code" label="编码" min-width="150" sortable="custom" />
+      <el-table-column prop="leader_name" label="负责人" min-width="130" sortable="custom">
         <template #default="{ row }">{{ row.leader_name || '-' }}</template>
       </el-table-column>
-      <el-table-column label="状态" width="90">
+      <el-table-column prop="status" label="状态" width="90" sortable="custom">
         <template #default="{ row }">
           <el-tag size="small" effect="light" :type="row.status === 1 ? 'success' : 'info'">
             {{ row.status === 1 ? '启用' : '停用' }}
@@ -561,7 +570,7 @@ defineExpose({ reload: load })
         title="岗位为声明性信息（填报人/初审人/复审人）；审核人实际来源仍是审核授权"
         class="mb8"
       />
-      <el-table v-loading="posLoading" :data="posRows" size="small" border>
+      <el-table v-loading="posLoading" :data="posPageRows" size="small" border>
         <el-table-column label="岗位" width="130">
           <template #default="{ row }">
             <el-select v-model="row.position" size="small">
@@ -590,11 +599,12 @@ defineExpose({ reload: load })
           </template>
         </el-table-column>
         <el-table-column label="操作" width="70">
-          <template #default="{ $index }">
-            <el-button link type="danger" @click="removePosRow($index)">移除</el-button>
+          <template #default="{ row }">
+            <el-button link type="danger" @click="removePosRow(posRows.indexOf(row))">移除</el-button>
           </template>
         </el-table-column>
       </el-table>
+      <TablePager v-model:page="posPage" :total="posRows.length" />
       <el-button class="mt8" @click="addPosRow">添加一行</el-button>
       <template #footer>
         <el-button @click="posVisible = false">取消</el-button>

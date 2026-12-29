@@ -38,6 +38,12 @@ import { computed, onActivated, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import { fetchMyTasks, fetchWorkbench, type Workbench, type WorkbenchNotificationRow } from '@/api/business'
 import {
+  fetchArchiveStatusSummary,
+  searchArchives,
+  type ArchiveRow,
+  type ArchiveStatusSummary,
+} from '@/api/archives'
+import {
   fetchMaintenanceOverview,
   getMyMaintenanceSummary,
   listAssignments,
@@ -54,6 +60,16 @@ import { fetchUsersPage } from '@/api/organization'
 import type { NotificationRow } from '@/api/notifications'
 import { markAllNotificationsRead, markNotificationRead } from '@/api/notifications'
 import { termLabel } from '@/utils/maintenanceStatus'
+// Phase 245：「我的档案」的合并与分桶是**工作台与档案中心共用的一份口径**，
+// 两边各写一套必然漂（曾出现「工作台已归档 1 / 档案中心 17」）
+import {
+  buildMyArchiveRows,
+  countArchiveBuckets,
+  rowsInBucket,
+  type MyArchiveRow,
+} from '@/utils/myArchives'
+import { fetchAllPages } from '@/utils/fetchAllPages'
+import { resolveCurrentAcademicYear } from '@/utils/currentAcademicYear'
 import { useAuthStore } from '@/stores/auth'
 import { emitNotificationsChanged, onNotificationsChanged } from '@/utils/notificationBus'
 // Phase 161：工作台整体作为一个 query（主题 → 标脏 → 在屏才刷 → TTL），不再自己 onRealtime
@@ -97,6 +113,12 @@ const refreshError = ref('')
 const data = ref<Workbench | null>(null)
 const summary = ref<MaintenanceSummary | null>(null)
 const mineItems = ref<MaintenanceItem[]>([])
+/** 教师：我负责的项目档案（Phase 245 起与档案中心同一个查询条件）。 */
+const myArchives = ref<ArchiveRow[]>([])
+/** 管理角色：档案状态汇总（Phase 246，与档案中心列表同一套筛选条件）。 */
+const archiveSummary = ref<ArchiveStatusSummary | null>(null)
+/** 汇总用的学年（与档案中心默认视图同一个值）。 */
+const summaryYear = ref<number | null>(null)
 const overview = ref<MaintenanceOverview | null>(null)
 const recentBatches = ref<TaskBatch[]>([])
 const recentConfigs = ref<MaintenanceAssignmentRow[]>([])
@@ -111,9 +133,42 @@ async function loadWorkbench(): Promise<void> {
   data.value = await fetchWorkbench()
 }
 
-/** 教师：维护口径摘要 + 我维护中的档案（一次性拉够 10 条，页面只取 5 条）。 */
+/**
+ * 教师：**与档案中心同源的两条查询**。
+ *
+ * ```text
+ * 档案侧  responsible_user_id = 我 ∧ archive_type = PROJECT（分页拉全）
+ * 材料侧  listMyMaintenanceItems（分页拉全）
+ * ⇒ buildMyArchiveRows() 合并 ⇒ countArchiveBuckets() 出四个数字
+ * ```
+ *
+ * ⚠️ 不要改回 `getMyMaintenanceSummary()`：那是**只数材料**的口径，2027 学年这位教师
+ * 名下 23 份项目档案只有 7 条材料，于是工作台会把 16 份「待填报档案」和 16 份「已归档」
+ * 全部漏掉（实测工作台「已归档 1」vs 档案中心「已归档 17」）。
+ */
+async function loadMyArchives(): Promise<void> {
+  const [archives, items] = await Promise.all([
+    fetchAllPages((page, pageSize) =>
+      searchArchives({
+        responsible_user_id: authStore.profile.id ?? undefined,
+        archive_type: 'PROJECT',
+        page,
+        page_size: pageSize,
+      }),
+    ),
+    fetchAllPages((page, pageSize) => listMyMaintenanceItems({ page, page_size: pageSize })),
+  ])
+  myArchives.value = archives
+  mineItems.value = items
+}
+
+/** 教师：维护口径摘要 + 我维护中的档案（教研室主任仍用这条，口径没变）。 */
 async function loadMine(): Promise<void> {
   if (!isMine.value) return
+  if (isTeacher.value) {
+    await loadMyArchives()
+    return
+  }
   const [sum, list] = await Promise.all([
     getMyMaintenanceSummary(),
     listMyMaintenanceItems({ page: 1, page_size: 10 }),
@@ -121,6 +176,13 @@ async function loadMine(): Promise<void> {
   summary.value = sum
   mineItems.value = list.items
 }
+
+/** 教师：合并行（与档案中心同一份数据、同一个函数）。 */
+const myRows = computed<MyArchiveRow[]>(() =>
+  buildMyArchiveRows(myArchives.value, mineItems.value),
+)
+/** 四张指标卡的数字（与档案中心四张状态卡同一个函数）。 */
+const myBuckets = computed(() => countArchiveBuckets(myRows.value))
 
 /** 教研：最近维护配置 + 待审核（任务项 / 档案）。 */
 async function loadManage(): Promise<void> {
@@ -181,16 +243,29 @@ async function loadCollege(): Promise<void> {
 }
 
 /** 当前角色需要的那几个接口（`first` = 是否首次加载，决定要不要容忍失败）。 */
+/**
+ * 管理角色（教研室 / 学院 / 超管）：档案状态汇总。
+ *
+ * ⚠️ 学年必须与档案中心默认视图**同一个值**（`resolveCurrentAcademicYear()`：is_current → 9 月兜底），
+ * 否则卡片数的是全学年、列表只看当前学年，又变成两个口径。
+ */
+async function loadArchiveSummary(): Promise<void> {
+  summaryYear.value = await resolveCurrentAcademicYear()
+  archiveSummary.value = await fetchArchiveStatusSummary({ year: summaryYear.value })
+}
+
 async function loadRoleData(): Promise<void> {
+  // 教师用「我的档案」合并口径（Phase 245），不看全院/全室汇总
+  const summaryTask = isTeacher.value ? Promise.resolve() : loadArchiveSummary()
   if (isCollege.value) {
-    await Promise.all([loadWorkbench(), loadCollege()])
+    await Promise.all([loadWorkbench(), loadCollege(), summaryTask])
     return
   }
   if (isMine.value) {
-    await Promise.all([loadWorkbench(), loadMine()])
+    await Promise.all([loadWorkbench(), loadMine(), summaryTask])
     return
   }
-  await Promise.all([loadWorkbench(), loadManage()])
+  await Promise.all([loadWorkbench(), loadManage(), summaryTask])
 }
 
 /**
@@ -341,120 +416,101 @@ interface MetricView {
   to?: string
 }
 
-function pct(rate: number | null | undefined): string {
-  return `${Math.round((rate ?? 0) * 100)}%`
-}
+/**
+ * 管理角色的四张卡：**与档案中心列表同一个口径**（Phase 246）。
+ *
+ * ```text
+ * 病象  教研室主任「已归档 5」/ 院系管理员「进行中项目 0」/ 超管「已归档 0」，
+ *       而档案中心当学年分别是 10 / 320 条 / 320 条 —— 卡片点进去就是那个列表。
+ * 修法  数字改由 `GET /archives/status-summary` 给（后端就是拿 `/archives` 的条件
+ *       逐个状态各 count 一次），学年与档案中心默认视图同一个值。
+ * ```
+ */
+const archiveCards = computed<MetricView[]>(() => {
+  const s = archiveSummary.value
+  return [
+    {
+      key: 'all',
+      label: '全部档案',
+      value: String(s?.total ?? 0),
+      hint: summaryYear.value ? `${summaryYear.value}-${summaryYear.value + 1} 学年` : '看全部',
+      to: '/archives',
+    },
+    {
+      key: 'draft',
+      label: '草稿',
+      value: String(s?.draft ?? 0),
+      hint: '看草稿',
+      // `?tab=pending` 是档案中心既有的深链（ADMIN_TAB_STATUS: pending → status=draft）
+      to: '/archives?tab=pending',
+    },
+    {
+      key: 'submitted',
+      label: '审核中',
+      value: String(s?.submitted ?? 0),
+      hint: '看进度',
+      to: '/archives?tab=submitted',
+    },
+    {
+      key: 'archived',
+      label: '已归档',
+      value: String(s?.archived ?? 0),
+      hint: '看已归档',
+      to: '/archives?tab=archived',
+    },
+  ]
+})
 
 const metrics = computed<MetricView[]>(() => {
-  if (isCollege.value) {
-    const ov = overview.value
-    const projects = ov?.projects
+  if (isTeacher.value) {
     /**
-     * Phase 160 热修：可选链必须一路延伸到**叶子**。
+     * 教师：四张卡 = 档案中心那四张状态卡的**同名同数**（Phase 245）。
      *
-     * 早先写成 `ov?.items.total` —— `?.` 只保护 `ov` 本身，`ov` 在而 `items` 缺
-     * （后端字段未下发 / 返回 null / 老版本缓存）时照样抛
-     * `TypeError: Cannot read properties of undefined (reading 'total')`。
-     * computed 崩掉 → Vue 把整页渲染成 `<!----><!---->`（两个空注释节点），
-     * **现象就是侧栏还在、内容区一片空白** —— 正是交办单里的「白屏」。
-     * `loadAll` 特意用 `allSettled` 保证「接口失败不该让整页空白」，
-     * 却被这里一个漏写的 `?` 整个破功，所以这行必须自己长记性。
+     * 与档案中心同源：`buildMyArchiveRows()` + `countArchiveBuckets()`
+     * （档案骨架 + 材料挂靠，见 `utils/myArchives.ts`）。
      */
-    const total = ov?.items?.total ?? 0
-    const done = ov?.items?.done ?? 0
+    const b = myBuckets.value
     return [
       {
-        key: 'running',
-        label: '进行中项目',
-        value: String((projects?.in_progress ?? 0) + (projects?.partial ?? 0)),
-        hint: '查看项目档案',
-        to: '/task-center',
+        key: 'all',
+        label: '应报',
+        value: String(b.all),
+        hint: '看全部',
+        to: '/archives',
       },
       {
-        key: 'awaiting',
-        label: '待落实教研室',
-        value: String(ov?.departments?.filter((d) => d.department_task_count === 0).length ?? 0),
-        hint: '去统计分析',
-        to: '/statistics',
+        key: 'todo',
+        label: '待填报',
+        value: String(b.todo),
+        hint: '去填报',
+        to: '/archives?tab=pending',
       },
       {
         key: 'reviewing',
-        label: '待我审核',
-        value: String(ov?.review?.reviewing ?? 0),
-        hint: '去处理',
-        to: '/task-center?tab=review',
-      },
-      {
-        key: 'rate',
-        label: '学院维护完成率',
-        // Phase 159：完成率必须带解释 —— 单看「5%」没人知道分母是什么
-        value: `${pct(ov?.items?.completion_rate)}（${done}/${total}）`,
-        hint: '去统计分析',
-        to: '/statistics',
-      },
-    ]
-  }
-
-  if (isMine.value) {
-    const s = summary.value
-    return [
-      {
-        key: 'pending',
-        label: '待维护',
-        value: String(s?.pending ?? 0),
-        hint: '去填报',
-        to: canUseMyMaintenanceCenter.value ? '/task-center?tab=my-maintenance' : '/archives',
-      },
-      {
-        key: 'due_soon',
-        label: '即将到期(7天)',
-        value: String(s?.due_soon ?? 0),
-        hint: '去填报',
-        to: canUseMyMaintenanceCenter.value ? '/task-center?tab=my-maintenance' : '/archives',
-      },
-      {
-        key: 'submitted',
-        label: '已提交',
-        // 已提交 = 已提交 + 审核中（Phase 200 §2A 起 `rejected` 恒 0，留着只为存量兼容）
-        value: String((s?.submitted ?? 0) + (s?.reviewing ?? 0) + (s?.rejected ?? 0)),
-        hint: '看提交记录',
+        label: '审核中',
+        value: String(b.reviewing),
+        hint: '看进度',
         to: '/archives?tab=submitted',
       },
       {
         key: 'archived',
         label: '已归档',
-        value: String(s?.archived ?? 0),
+        value: String(b.archived),
         hint: '看已归档',
         to: '/archives?tab=archived',
       },
     ]
   }
 
-  // 教研室
-  const m = data.value?.metrics
-  return [
-    {
-      key: 'reviewing',
-      label: '待我审核',
-      value: String(m?.reviewing_count ?? 0),
-      hint: '去处理',
-      to: '/task-center?tab=review',
-    },
-    {
-      key: 'mine',
-      label: '我维护的档案',
-      value: String(summary?.value?.pending ?? 0),
-      hint: '去维护',
-      to: '/task-center?tab=my-maintenance',
-    },
-    {
-      key: 'archived',
-      label: '已归档',
-      value: String(m?.completed_count ?? 0),
-      hint: '看归档',
-      to: '/archives?tab=archived',
-    },
-  ]
+  /**
+   * 其余角色（教研室主任 / 院系管理员 / 超级管理员）：一律看档案中心的四个数。
+   *
+   * 2026-12-01 用户裁决：原来这三家各有一套（主任是材料口径 `maintenance/summary`、
+   * 学院是「进行中项目 / 待落实教研室 / 待我审核 / 完成率」、超管更是恒 0 ——
+   * 他名下 0 条维护材料，却把卡点进了 653 条的档案中心）。
+   * 那些管理指标本来就在项目中心 / 统计里，工作台只回答一个问题：**档案进展怎么样**。
+   */
+  return archiveCards.value
 })
 
 /* ------------------------------------------------------------ 待我处理 */
@@ -487,7 +543,31 @@ const actionRows = computed<ActionRow[]>(() => {
   }
 
   if (isMine.value) {
-    // 教师：待维护 Top 5（pending / draft / rejected 才算「要我动手」）
+    /**
+     * 教师：待填报 Top 5 —— **与档案中心同一个列表**（Phase 245）。
+     *
+     * 改前取 `mineItems`（材料行）：标题是表名，而且只覆盖「有材料的」那几条，
+     * 没材料但确实待填报的档案在工作台永远看不到。现在取合并行的 `todo` 桶，
+     * 标题用档案名，点击直接落该档案的「材料清单」（与档案中心点行同一个深链）。
+     */
+    if (isTeacher.value) {
+      return rowsInBucket(myRows.value, 'todo')
+        .slice(0, 5)
+        .map((row) => ({
+          key: `a${row.key}`,
+          title: row.name,
+          meta: [row.typeLabel, row.meta[1]].filter(Boolean).join(' · '),
+          status: row.overdue ? '逾期' : row.dueSoon ? '即将到期' : '待填报',
+          statusType: row.overdue ? 'danger' : row.dueSoon ? 'warning' : 'info',
+          deadline: null,
+          overdue: row.overdue,
+          action: '去填报',
+          to: row.archiveId
+            ? `/archives?archive_id=${row.archiveId}&tab=content`
+            : '/archives?tab=pending',
+        }))
+    }
+    // 教师之外的「我的维护」：待维护 Top 5（pending / draft / rejected 才算「要我动手」）
     return mineItems.value
       .filter((item) => ['pending', 'draft', 'rejected'].includes(item.status))
       .slice(0, 5)

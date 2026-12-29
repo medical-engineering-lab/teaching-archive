@@ -14,6 +14,17 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.department import Department
 from app.models.user import Role, User, UserRole, UserScope
 
+# Phase 348：人员列表服务端排序白名单（禁止把用户输入直接拼进 ORDER BY）
+SORTABLE_USER_COLUMNS: dict[str, Any] = {
+    "id": User.id,
+    "real_name": User.real_name,
+    "username": User.username,
+    "employee_no": User.employee_no,
+    "status": User.status,
+    "created_at": User.created_at,
+    "last_login_at": User.last_login_at,
+}
+
 
 def _user_query(
     *,
@@ -25,6 +36,8 @@ def _user_query(
     role_id: int | None = None,
     role_code: str | None = None,
     scope_org_ids: list[int] | None = None,
+    sort_by: str = "id",
+    sort_order: str = "asc",
 ):  # noqa: ANN202 - 返回 SQLAlchemy Select
     stmt = select(User).where(User.deleted_at.is_(None))
     if keyword:
@@ -63,7 +76,9 @@ def _user_query(
                 .where(Role.code == role_code, Role.deleted_at.is_(None))
             )
         )
-    return stmt.order_by(User.id.asc())
+    column = SORTABLE_USER_COLUMNS.get(sort_by, User.id)
+    order = column.desc() if sort_order.lower() == "desc" else column.asc()
+    return stmt.order_by(order, User.id.asc())
 
 
 async def list_users(
@@ -79,6 +94,8 @@ async def list_users(
     scope_org_ids: list[int] | None = None,
     page: int = 1,
     page_size: int = 20,
+    sort_by: str = "id",
+    sort_order: str = "asc",
 ) -> tuple[list[User], int]:
     """分页查询用户，返回 (items, total)。"""
     stmt = _user_query(
@@ -90,6 +107,8 @@ async def list_users(
         role_id=role_id,
         role_code=role_code,
         scope_org_ids=scope_org_ids,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     total = await session.scalar(select(func.count()).select_from(stmt.subquery())) or 0
     result = await session.execute(stmt.offset((page - 1) * page_size).limit(page_size))

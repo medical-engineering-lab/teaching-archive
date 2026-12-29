@@ -22,6 +22,24 @@ from app.models.user import LoginLog
 # 导出单次行数上限：超限由服务层拒绝并提示收窄条件（Q22）
 EXPORT_ROW_LIMIT = 5000
 
+# Phase 348：日志列表服务端排序白名单（禁止把用户输入直接拼进 ORDER BY）
+SORTABLE_OPERATION_COLUMNS: dict[str, Any] = {
+    "id": OperationLog.id,
+    "created_at": OperationLog.created_at,
+    "username": OperationLog.username,
+    "module": OperationLog.module,
+    "operation_type": OperationLog.operation_type,
+    "result": OperationLog.result,
+    "duration_ms": OperationLog.duration_ms,
+}
+SORTABLE_LOGIN_COLUMNS: dict[str, Any] = {
+    "id": LoginLog.id,
+    "created_at": LoginLog.created_at,
+    "username": LoginLog.username,
+    "event_type": LoginLog.event_type,
+    "result": LoginLog.result,
+}
+
 OperationFilters = dict[str, Any]
 LoginFilters = dict[str, Any]
 
@@ -96,13 +114,17 @@ async def search_operations(
     *,
     page: int,
     page_size: int,
+    sort_by: str = "id",
+    sort_order: str = "desc",
 ) -> list[OperationLog]:
-    """分页查询操作日志，按时间倒序（新日志在前）。"""
+    """分页查询操作日志，默认按 id 倒序（新日志在前）。"""
     conditions = _operation_conditions(**filters)
     stmt = select(OperationLog)
     if conditions:
         stmt = stmt.where(and_(*conditions))
-    stmt = stmt.order_by(OperationLog.id.desc()).limit(page_size).offset(
+    column = SORTABLE_OPERATION_COLUMNS.get(sort_by, OperationLog.id)
+    order = column.desc() if sort_order.lower() == "desc" else column.asc()
+    stmt = stmt.order_by(order, OperationLog.id.desc()).limit(page_size).offset(
         (page - 1) * page_size
     )
     result = await session.execute(stmt)
@@ -128,12 +150,18 @@ async def search_logins(
     *,
     page: int,
     page_size: int,
+    sort_by: str = "id",
+    sort_order: str = "desc",
 ) -> list[LoginLog]:
     conditions = _login_conditions(**filters)
     stmt = select(LoginLog)
     if conditions:
         stmt = stmt.where(and_(*conditions))
-    stmt = stmt.order_by(LoginLog.id.desc()).limit(page_size).offset((page - 1) * page_size)
+    column = SORTABLE_LOGIN_COLUMNS.get(sort_by, LoginLog.id)
+    order = column.desc() if sort_order.lower() == "desc" else column.asc()
+    stmt = stmt.order_by(order, LoginLog.id.desc()).limit(page_size).offset(
+        (page - 1) * page_size
+    )
     result = await session.execute(stmt)
     return list(result.scalars().all())
 

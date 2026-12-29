@@ -24,7 +24,10 @@ def test_permission_count_and_uniqueness() -> None:
     # Phase 32：+1 notification:view（教师端「有通知、无通知中心」，仅授予 TEACHER）→ 63
     # Phase 34：档案体系重构 +4 项目档案码（view/config/dispatch/override 前三个落菜单，见 phase34-archive-system-rework.md）→ 67
     # Phase 37：+1 archive:amend（归档档案修改申请，仅授予教研室管理员，学院按审核链审）→ 68
-    assert len(PERMISSIONS) == 68
+    # Phase 346（2026-12-09）：+2 档案检查码（archive:check / archive:check:statistics）→ 72
+    #   ⚠️ 68 → 70 之间还有一次漂移：后续阶段加过码但没回来刷新这条注释，
+    #   本条计数一直是**失败**状态。这次一并校准到 72，往后加码请同步这里。
+    assert len(PERMISSIONS) == 72
     assert len(ALL_PERMISSION_CODES) == len(set(ALL_PERMISSION_CODES))
 
 
@@ -61,14 +64,49 @@ def test_required_permissions_exist() -> None:
 
 
 def test_roles_and_scopes() -> None:
-    assert len(ROLES) == 4
+    # Phase 346（2026-12-09 用户口径）：新增第 5 个内置角色「档案检查」。
+    # 它的数据范围是 COLLEGE（要审全院院系档案 + 各教研室档案），但没有任何档案写权限。
+    assert len(ROLES) == 5
     codes = {code for code, *_ in ROLES}
-    assert codes == {"SUPER_ADMIN", "COLLEGE_ADMIN", "DEPARTMENT_ADMIN", "TEACHER"}
+    assert codes == {
+        "SUPER_ADMIN",
+        "COLLEGE_ADMIN",
+        "ARCHIVE_INSPECTOR",
+        "DEPARTMENT_ADMIN",
+        "TEACHER",
+    }
     scopes = {code: str(scope) for code, _, scope, _ in ROLES}
     assert scopes["SUPER_ADMIN"] == "ALL"
     assert scopes["COLLEGE_ADMIN"] == "COLLEGE"
+    assert scopes["ARCHIVE_INSPECTOR"] == "COLLEGE"
     assert scopes["DEPARTMENT_ADMIN"] == "DEPARTMENT"
     assert scopes["TEACHER"] == "SELF"
+
+
+def test_archive_inspector_is_read_only_scorer() -> None:
+    """Phase 346：档案检查员只能读 + 打分，**改不了被检查对象**。
+
+    这是「检查独立性」的硬约束：一旦授予 archive:update / delete / purge，
+    检查员就可以先改档案再打 A，评分失去意义。也刻意不给 archive:review ——
+    审核是流程（能不能归档），检查是质量评价（做得怎么样），两条链路不合并。
+    """
+    inspector = set(ROLE_PERMISSIONS["ARCHIVE_INSPECTOR"])
+    assert {"archive:view", "archive:preview", "archive:check"} <= inspector
+    forbidden = {
+        "archive:create",
+        "archive:update",
+        "archive:delete",
+        "archive:purge",
+        "archive:restore",
+        "archive:review",
+        "archive:reopen",
+        "user:create",
+        "user:update",
+        "department:update",
+        "form:manage",
+        "maintenance:override",
+    }
+    assert not (inspector & forbidden), inspector & forbidden
 
 
 def test_role_permissions_reference_valid_codes() -> None:

@@ -25,7 +25,14 @@ function find(role: string, title: string): MenuItem | undefined {
 
 describe('MENU_MATRIX 角色覆盖', () => {
   it('四个角色都有菜单', () => {
-    expect(MENU_ROLE_ORDER).toEqual(['SUPER_ADMIN', 'COLLEGE_ADMIN', 'DEPARTMENT_ADMIN', 'TEACHER'])
+    // Phase 346：新增 ARCHIVE_INSPECTOR（档案检查）—— 排在学院管理员之后、教研室之前
+    expect(MENU_ROLE_ORDER).toEqual([
+      'SUPER_ADMIN',
+      'COLLEGE_ADMIN',
+      'ARCHIVE_INSPECTOR',
+      'DEPARTMENT_ADMIN',
+      'TEACHER',
+    ])
     for (const role of MENU_ROLE_ORDER) {
       expect((MENU_MATRIX[role] ?? []).length).toBeGreaterThan(0)
     }
@@ -33,10 +40,13 @@ describe('MENU_MATRIX 角色覆盖', () => {
 })
 
 describe('超管菜单收口', () => {
-  it('一级菜单为 统计分析/档案中心/组织与人员/配置中心/系统参数/日志审计', () => {
+  it('一级菜单为 统计分析/档案检查/档案中心/备份与还原/组织与人员/配置中心/系统参数/日志审计', () => {
     expect(titles('SUPER_ADMIN')).toEqual([
       '统计分析',
+      '档案检查',
+      '评级统计',
       '档案中心',
+      '备份与还原',
       '组织与人员',
       '配置中心',
       '系统参数',
@@ -44,7 +54,10 @@ describe('超管菜单收口', () => {
     ])
     expect(MENU_MATRIX.SUPER_ADMIN?.map((i) => i.index)).toEqual([
       '/statistics',
+      '/archive-check',
+      '/archive-check/stats',
       '/archives',
+      '/backup',
       '/org-permission?tab=members',
       '/config-center',
       '/system/configs',

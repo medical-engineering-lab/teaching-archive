@@ -28,3 +28,61 @@ export function attachmentSizeText(ref: FieldAttachmentRef): string {
   const kb = ref.file_size / 1024
   return kb >= 1024 ? `${(kb / 1024).toFixed(1)} MB` : `${Math.max(1, Math.round(kb))} KB`
 }
+
+/**
+ * Phase 353（2026-12-23 用户反馈）：**同一个人连续的几行共用一份 PDF（合集）**。
+ *
+ * 取行 `row` 在「分组列」`groupKey` 上的值：字符串/数字直接转字符串；数组（多选）用
+ * `|` 连起来。空 / 缺失 → `''`（视为**没有分组成员**，不参与共享 —— 避免把一堆
+ * 还没填「听课教师」的空行全绑到同一个「空」组里）。
+ */
+export function shareGroupKeyOf(
+  row: Record<string, unknown> | undefined,
+  groupKey: string,
+): string {
+  const raw = row?.[groupKey]
+  if (raw === null || raw === undefined) return ''
+  if (Array.isArray(raw)) {
+    return raw
+      .map((part) => String(part ?? '').trim())
+      .filter((part) => part.length > 0)
+      .join('|')
+  }
+  return String(raw).trim()
+}
+
+/**
+ * 行 `index`（`rows[index]`）的**连续同组区间** `[start, end]`（闭区间）：
+ * 向上/向下扩展，直到「分组键值相同且非空」不再成立。
+ *
+ * - 分组键值 `''` → `null`（该行不参与共享）；
+ * - `rows[index]` 不存在 → `null`；
+ * - 只有一行成组（上下都不同）→ 仍返回 `[index, index]`（调用方判 `start===end` 即可）。
+ */
+export function contiguousShareGroup(
+  rows: Record<string, unknown>[],
+  index: number,
+  groupKey: string,
+): { start: number; end: number } | null {
+  const value = shareGroupKeyOf(rows[index], groupKey)
+  if (!value) return null
+  let start = index
+  let end = index
+  while (start > 0 && shareGroupKeyOf(rows[start - 1], groupKey) === value) start -= 1
+  while (end < rows.length - 1 && shareGroupKeyOf(rows[end + 1], groupKey) === value) end += 1
+  return { start, end }
+}
+
+/** 共享组内是否**已有别的行**引用了同一个附件 id（决定删除时是否只清引用不软删附件）。 */
+export function isSharedAttachment(
+  rows: Record<string, unknown>[],
+  index: number,
+  fieldKey: string,
+  attachmentId: number,
+): boolean {
+  return rows.some((row, i) => {
+    if (i === index) return false
+    const ref = attachmentRefOf(row, fieldKey)
+    return ref !== null && ref.attachment_id === attachmentId
+  })
+}

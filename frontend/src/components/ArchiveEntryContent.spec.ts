@@ -26,6 +26,8 @@
  * ⑫（Phase 74 §3.6）「删除」= 二次确认后 `DELETE`（真删不可恢复）。
  * ⑬（Phase 75 §2.3）**点材料名改名**：`can_edit` 行才响应，复用改名弹窗（只改 `title`）。
  */
+import { readFileSync } from 'node:fs'
+
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { flushPromises, mount } from '@vue/test-utils'
 import ElementPlus, { ElMessage, ElMessageBox, ElTooltip } from 'element-plus'
@@ -461,6 +463,11 @@ beforeEach(() => {
   __resetNotifyForTest()
 })
 
+const SOURCE = readFileSync(
+  decodeURIComponent(new URL('./ArchiveEntryContent.vue', import.meta.url).pathname).replace(/^\/+/, ''),
+  'utf-8',
+).replace(/\r\n/g, '\n')
+
 describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
   it('Phase 65：自己调幂等 ensure 拿材料（不再另发一次 list）', async () => {
     const wrapper = factory()
@@ -555,6 +562,54 @@ describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
     expect(actions).not.toContain('上传文件')
   })
 
+  /**
+   * Phase 246（2026-12-02 用户截图反馈）：上传类栏目（`entry_mode=UPLOAD`，如 T51 考教分离制度）
+   * 铺出来的是**空文件材料** —— 没有表、没有实例、也还没传文件。
+   *
+   * 此时「修改」是个死按钮：点进去只弹「该材料未绑定表格，无法编辑内容」，
+   * 把「点错按钮」说成「数据坏了」。这类行只该有「上传文件」和「删除」。
+   */
+  it('Phase 246：空文件材料（上传类栏目）只给「上传文件 / 删除」，不给「修改 / 预览 / 下载」', async () => {
+    const emptyFile = {
+      ...mocks.entries[2],
+      entry_id: 801,
+      title: 'T51 考教分离制度',
+      form_id: null,
+      form_instance_id: null,
+      attachment_count: 0,
+      revision_count: 0,
+      current_revision_id: null,
+      current_revision_no: null,
+      pdf_version_id: null,
+      can_preview: false,
+      can_edit: true,
+      can_delete: true,
+      delete_mode: 'draft_direct',
+    }
+    mocks.ensure.mockImplementationOnce(
+      async () =>
+        ({
+          ...mocks.ensureResult(),
+          entries: [emptyFile],
+        }) as never,
+    )
+    const wrapper = factory()
+    await flushPromises()
+    const actions = actionsOfRow(wrapper, 0)
+    // Phase 267：「复制上一年档案」是**整档**动作，挂在第一行的操作列（与上传/删除同一行）
+    expect(actions).toEqual(['上传文件', '删除', '复制上一年档案'])
+    expect(actions).not.toContain('修改')
+    expect(actions).not.toContain('下载')
+
+    // 就算有别的入口误调，也只给「下一步做什么」，且不跳空白填报页
+    const vm = vmOf(wrapper)
+    vm.onEditContentRow(emptyFile)
+    await flushPromises()
+    expect(wrapper.emitted('edit-content')).toBeUndefined()
+    // 文案必须指向上传文件（源码守卫：别再退回「该材料未绑定表格」这种数据坏了的口吻）
+    expect(SOURCE).toContain('这是文件材料（上传类栏目），请用同一行的「上传文件」')
+  })
+
   it('Phase 108 §三（Phase 154 修订）：材料表是**零嵌套平表**，文件材料的正文直接走单文件链路', async () => {
     const wrapper = factory()
     await flushPromises()
@@ -633,10 +688,13 @@ describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
     const texts = actionTexts(wrapper)
     // 701（有表、can_edit / can_delete 皆 true）：修改 / 预览 / 下载 / 删除（**无**文件入口）
     const tableRow = actionsOfRow(wrapper, 0)
-    expect(tableRow).toEqual(['修改', '预览', '下载', '删除'])
-    // 704（文件材料、can_edit / can_delete 皆 true）：只有四个基础动作，不再有 `⋯`
+    // Phase 267：第一行多一个整档动作「复制上一年档案」（其余行没有）
+    expect(tableRow).toEqual(['修改', '预览', '下载', '删除', '复制上一年档案'])
+    // 704（文件材料、can_edit / can_delete 皆 true）：**没有「修改」**（Phase 246：
+    // 它没有在线表格，点了只弹「该材料未绑定表格」）；已有文件所以仍有 预览 / 下载。
     const fileRow = actionsOfRow(wrapper, 2)
-    expect(fileRow).toEqual(['修改', '预览', '下载', '删除'])
+    expect(fileRow).toEqual(['预览', '下载', '删除'])
+    expect(fileRow).not.toContain('修改')
     expect(fileRow).not.toContain('替换')
     // 702（can_edit / can_delete 皆 false）：只剩 预览 / 下载
     const finalizedRow = actionsOfRow(wrapper, 1)
@@ -668,8 +726,8 @@ describe('ArchiveEntryContent 材料面板（Phase 64/65/66/72/74）', () => {
     expect(vm.entries.map((e) => e.can_edit)).toEqual([true, false, true])
     expect(vm.entries.map((e) => e.can_delete)).toEqual([true, false, true])
     const texts = actionTexts(wrapper)
-    // 701 / 704 可编辑可删，702 不可
-    expect(texts.filter((t) => t === '修改').length).toBe(2)
+    // 701（有表）可编辑可删；702 不可；704 是文件材料 —— Phase 246 起不再渲染「修改」
+    expect(texts.filter((t) => t === '修改').length).toBe(1)
     expect(texts.filter((t) => t === '删除').length).toBe(2)
   })
 

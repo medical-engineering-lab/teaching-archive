@@ -2,7 +2,7 @@
 
 覆盖两件事：
 1. **取值口径**（服务层，假会话）—— 三个入口各自读**它们真正使用**的那份判据：
-   `material` / `attachment` = 全局白名单 + 20MB（代码常量）；
+   `material` / `attachment` = 全局白名单 + 50MB（代码常量）；
    `amend` = 全局白名单 + 全局 `upload.max_file_size`（缺行回退 `settings.MAX_FILE_SIZE`）。
 2. **权限口径 = 登录即可读** —— 无 `system:config` 的普通教师也能读（形态同
    `GET /system/password-policy`）；但**匿名不可读**。
@@ -90,7 +90,7 @@ def _scalar_row(value: Any) -> dict[str, Any]:  # noqa: ANN401
 # --------------------------------------------------------------------------- #
 @pytest.mark.asyncio
 async def test_material_and_attachment_use_global_extensions_and_20mb() -> None:
-    """缺行 → 回退种子默认（13 项）；上限恒为 `MAX_ATTACHMENT_BYTES`（20MB，代码常量）。"""
+    """缺行 → 回退种子默认（13 项）；上限恒为 `MAX_ATTACHMENT_BYTES`（50MB，代码常量）。"""
     for entry in (
         upload_policy_service.ENTRY_MATERIAL,
         upload_policy_service.ENTRY_ATTACHMENT,
@@ -103,7 +103,7 @@ async def test_material_and_attachment_use_global_extensions_and_20mb() -> None:
         assert (
             max_bytes
             == form_attachment_service.MAX_ATTACHMENT_BYTES
-            == 20 * 1024 * 1024
+            == 50 * 1024 * 1024
         )
 
 
@@ -115,7 +115,7 @@ async def test_material_reads_library_value_and_normalizes() -> None:
         session, upload_policy_service.ENTRY_MATERIAL
     )
     assert allowed == [".gif", ".pdf", ".png"]
-    assert max_bytes == 20 * 1024 * 1024
+    assert max_bytes == 50 * 1024 * 1024
 
 
 @pytest.mark.asyncio
@@ -132,7 +132,7 @@ async def test_amend_uses_global_max_file_size() -> None:
     )
     assert allowed == [".docx", ".pdf"]
     assert max_bytes == 5 * 1024 * 1024
-    # 与材料入口不同源：`amend` **不**受 20MB 代码常量约束（线上实值 100MB）
+    # 与材料入口不同源：`amend` **不**受 50MB 代码常量约束（线上实值 100MB）
     assert max_bytes != form_attachment_service.MAX_ATTACHMENT_BYTES
 
 
@@ -156,7 +156,7 @@ async def test_entry_is_case_and_space_tolerant() -> None:
         _FakeSession(), " MATERIAL "
     )
     assert allowed == sorted(DEFAULT_EXTENSIONS)
-    assert max_bytes == 20 * 1024 * 1024
+    assert max_bytes == 50 * 1024 * 1024
 
 
 @pytest.mark.asyncio
@@ -200,7 +200,7 @@ def test_teacher_without_system_config_can_read(client_as) -> None:
     data = resp.json()["data"]
     assert set(data) == {"allowed_extensions", "max_bytes"}
     assert data["allowed_extensions"] == sorted(DEFAULT_EXTENSIONS)
-    assert data["max_bytes"] == 20 * 1024 * 1024
+    assert data["max_bytes"] == 50 * 1024 * 1024
 
 
 def test_super_admin_same_payload(client_as) -> None:

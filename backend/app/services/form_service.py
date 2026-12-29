@@ -18,7 +18,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import String, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.auth import Principal
@@ -61,7 +61,10 @@ from app.services import task_service
 # `draft` 不并入此处 —— 它由 `archive_entry_service.can_edit_entry` 单独判定，
 # 以免污染「任务项状态集合」的不变式（见 tests/test_form_engine.py）。
 EDITABLE_ITEM_STATUSES = ("pending", "overdue", "rejected")
-MAX_ROWS = 200
+# 2026-12-21：200 → 2000 —— 「表56 学生奖励记录」的 Word 原表有 561 行，
+# 「上传 Word 导入」一次导入后保存不能被 200 行上限挡掉；前端的「每页 20 行」分页
+# 与后端逐行校验在 561 行量级都无压力（校验是纯内存循环）。
+MAX_ROWS = 2000
 # 表单在严格校验时视为"有内容"所需的最小行数
 MIN_ROWS_SUBMIT = 1
 
@@ -108,6 +111,80 @@ def _is_blank(value: Any) -> bool:
     return False
 
 
+#: 日期字段里被认作「年月日分隔符」的字符：半角 `- / .`、全角 `－ ／ ．`、
+#: 各种连接号（连字符/长横线/减号/波浪）、中文「年月日」。
+_DATE_SEPARATORS = r"[-/.－／．‐‑‒–—―−~～年月日]"
+_DATE_MONTH_NAMES = {
+    "jan": 1, "feb": 2, "mar": 3, "apr": 4, "may": 5, "jun": 6,
+    "jul": 7, "aug": 8, "sep": 9, "oct": 10, "nov": 11, "dec": 12,
+}
+
+
+def _normalize_date(value: Any) -> str | None:
+    """把日期字段的常见写法归一成 `YYYY-MM-DD`；认不出返回 None。
+
+    2026-12-22 用户反馈 T04「时间」保存报「必须是日期」：前端日期控件在手输/粘贴
+    或浏览器回填时，可能传出带空白的 `2027-03-30 `、`2027-3-30`、`2027/03/30`
+    或 ISO 时间串 `2027-03-30T00:00:00+08:00`。这些值在界面上看着就是合法日期，
+    直接 `fromisoformat` 会拒掉整张表 —— 这里先按常见写法解析，再统一成 ISO。
+
+    2026-12-23 用户再次反馈：老缓存前端 / 导入文本会出现更多形态，一并兜住：
+    - 全角 / 长横线 / 中文年月日：`2027－08－14`、`2027—08—14`、`2027年08月14日`、`2027年8月`；
+    - 无分隔：`20270814`；
+    - 带星期/括号后缀：`2027-08-14（周一）`；
+    - JS `Date.prototype.toString()`：`Mon Aug 14 2027 00:00:00 GMT+0800 (中国标准时间)`。
+    解析结果仍用 `dt.date(...)` 做真实日历校验（`2027-02-30` 拒绝）。
+    """
+    text = str(value).strip()
+    if not text:
+        return None
+    # JS Date 的 toString / toUTCString 形态：`Mon Aug 14 2027 ...` / `Aug 14 2027 ...`
+    js_date = re.match(
+        r"^(?:[A-Za-z]{3,9}\s+)?([A-Za-z]{3,9})\s+(\d{1,2}),?\s+(\d{4})\b",
+        text,
+    )
+    if js_date:
+        month = _DATE_MONTH_NAMES.get(js_date.group(1).lower()[:3])
+        if month is not None:
+            try:
+                return dt.date(int(js_date.group(3)), month, int(js_date.group(2))).isoformat()
+            except ValueError:
+                return None
+    # ISO 日期时间（带 T 或空格的时间部分）只取日期段
+    if "T" in text or " " in text:
+        text = re.split(r"[T ]", text, maxsplit=1)[0]
+    # 去掉括号 / 星期后缀（如「2027-08-14（周一）」「2027-08-14星期一」）
+    text = re.sub(r"[（(].*$", "", text).strip()
+    text = re.sub(r"(星期|周)[一二三四五六日天]$", "", text).strip()
+    # 中文年月日形态：2027年08月14日 / 2027年8月
+    cn = re.fullmatch(r"(\d{4})\s*年\s*(\d{1,2})\s*月(?:\s*(\d{1,2})\s*日?)?", text)
+    if cn:
+        year, month = int(cn.group(1)), int(cn.group(2))
+        day = int(cn.group(3)) if cn.group(3) else 1
+        try:
+            return dt.date(year, month, day).isoformat()
+        except ValueError:
+            return None
+    # 无分隔：20270814
+    compact = re.fullmatch(r"(\d{4})(\d{2})(\d{2})", text)
+    if compact:
+        try:
+            return dt.date(int(compact.group(1)), int(compact.group(2)), int(compact.group(3))).isoformat()
+        except ValueError:
+            return None
+    match = re.fullmatch(
+        rf"(\d{{4}})\s*{_DATE_SEPARATORS}\s*(\d{{1,2}})\s*{_DATE_SEPARATORS}\s*(\d{{1,2}})",
+        text,
+    )
+    if not match:
+        return None
+    year, month, day = (int(part) for part in match.groups())
+    try:
+        return dt.date(year, month, day).isoformat()
+    except ValueError:
+        return None
+
+
 def _check_value(spec: FieldSpec, value: Any) -> str | None:
     """单值类型校验；返回错误信息（None=通过）。空值交给 required 检查。"""
     if _is_blank(value):
@@ -121,9 +198,7 @@ def _check_value(spec: FieldSpec, value: Any) -> str | None:
         if str(value) not in spec.choices:
             return f"「{spec.label}」必须是以下选项之一：{'/'.join(spec.choices)}"
     elif spec.field_type == str(FormFieldType.DATE):
-        try:
-            dt.date.fromisoformat(str(value))
-        except ValueError:
+        if _normalize_date(value) is None:
             return f"「{spec.label}」必须是日期（YYYY-MM-DD）"
     elif spec.field_type in (str(FormFieldType.TEXT), str(FormFieldType.TEXTAREA)):
         if not isinstance(value, str):
@@ -224,6 +299,43 @@ async def _ensure_field_attachments_owned(
             "佐证附件引用无效（可能已被替换或删除），请重新上传后再保存",
             ErrorCode.INVALID_PARAMETER,
         )
+
+
+def normalize_date_fields(
+    specs: list[FieldSpec], form_type: str, content: dict[str, Any]
+) -> dict[str, Any]:
+    """保存前把日期字段归一成 `YYYY-MM-DD`（原地生成新对象，不改调用方字典）。
+
+    `date` 字段接受 `2027-3-30` / `2027/03/30` / ISO 时间串等写法，校验通过后
+    统一落成标准形态，否则下次回显时日期控件可能识别不了。
+    """
+    date_specs = [spec for spec in specs if spec.field_type == str(FormFieldType.DATE)]
+    if not date_specs:
+        return content
+    keys = {spec.key for spec in date_specs}
+    result = dict(content)
+    rows = result.get("rows")
+    if form_type in _ROW_TABLE_TYPES and isinstance(rows, list):
+        normalized_rows = []
+        for row in rows:
+            if not isinstance(row, dict):
+                normalized_rows.append(row)
+                continue
+            item = dict(row)
+            for key in keys:
+                if key in item:
+                    normalized = _normalize_date(item[key])
+                    if normalized is not None:
+                        item[key] = normalized
+            normalized_rows.append(item)
+        result["rows"] = normalized_rows
+    else:
+        for key in keys:
+            if key in result:
+                normalized = _normalize_date(result[key])
+                if normalized is not None:
+                    result[key] = normalized
+    return result
 
 
 def spec_required_matrix(specs: list[FieldSpec]) -> bool:
@@ -731,6 +843,33 @@ async def _assert_instance_visible(
             await _ensure_archive_instance_editable(session, principal, instance)
         return
 
+    # Phase 346（2026-12-09）：档案检查员**只读**放行。
+    #
+    # 为什么必须单独一条：检查员要把某份档案打成 A/B/C/D，前提是能把里面的在线表格
+    # 打开看一遍。但他没有 `maintenance:override/configure`（不在维护链管理位），
+    # 也不是 `archive_member`（不是负责人/协作人），所以下面每条分支都不命中 ——
+    # 项目档案会一路掉到函数末尾 40302「无权访问该表格实例」，
+    # 前端显示成「无权限访问该资源」（用户实景截图里那条红色提示）。
+    #
+    # 两道约束保证不会放大权限：
+    # ① **只有读**（`for_write` 走原路，检查员本来就没有任何写能力位，写必 403）；
+    # ② 仍受 `_org_scope_ok` 收敛 —— 只能看本院 / 本室的档案（COLLEGE 范围内）。
+    if (
+        not for_write
+        and instance.archive_id is not None
+        and principal.has_permission("archive:check")
+    ):
+        from app.models.archive import Archive as _Archive
+        from app.services import archive_entry_service as _aes
+
+        _check_archive = await session.get(_Archive, int(instance.archive_id))
+        if _check_archive is not None and _aes._org_scope_ok(
+            principal,
+            college_id=_check_archive.college_id,
+            department_id=_check_archive.department_id,
+        ):
+            return
+
     member_user_id = getattr(instance, "member_user_id", None)
     if member_user_id is not None and int(member_user_id) == int(principal.user_id):
         if for_write:
@@ -879,7 +1018,31 @@ async def list_forms(
     if status is not None:
         stmt = stmt.where(ArchiveForm.status == status)
     if keyword:
-        stmt = stmt.where(ArchiveForm.name.contains(keyword))
+        # Phase 283（2026-12-03 用户反馈「表格配置里看不到」）：搜索框写的是
+        # 「栏目编号 T01 / 表号 S1-1 / 表名」，可这里**只按表名匹配** —— 搜 "S4-1"、"T23"
+        # 都返回空，用户以为新补的表没进去。改成四路都认：
+        #   表名 / 内部表号（form_no）/ 展示表号（theme_code + '-' + theme_seq）/ 所属栏目编号或名称
+        from app.models.category import ArchiveCategory  # noqa: PLC0415
+
+        like = f"%{keyword.strip()}%"
+        searchable = [
+            ArchiveForm.name.ilike(like),
+            ArchiveForm.form_no.ilike(like),
+            func.concat(
+                func.coalesce(ArchiveForm.theme_code, ''),
+                '-',
+                func.coalesce(func.cast(ArchiveForm.theme_seq, String), ''),
+            ).ilike(like),
+            ArchiveForm.category_id.in_(
+                select(ArchiveCategory.id).where(
+                    or_(
+                        ArchiveCategory.code.ilike(like),
+                        ArchiveCategory.name.ilike(like),
+                    )
+                )
+            ),
+        ]
+        stmt = stmt.where(or_(*searchable))
     rows = (await session.execute(stmt)).scalars().all()
     reads = [FormRead.model_validate(row) for row in rows]
     # 2026-11-19：主题按**栏目顶层分类**推导（不再读 `form_catalog_topic`）；
@@ -905,7 +1068,9 @@ async def list_forms(
 #   `S9-1` → theme_code=S9 + theme_seq=1（主题内序号，界面主显示）
 #   `T99`  → 无主题归属，直接落 form_no
 
-_THEME_NO_RE = re.compile(r"^([A-Za-z]+\d+)-(\d+)$")
+# Phase 288：主题码**允许纯数字** —— 库里既有 `14-1` / `14-2` 这种（老数据 theme_code='14'），
+# 原来的 `[A-Za-z]+\d+` 只认 `S4-1`，用户照着 `14-1` 的写法新增 `14-3` 会被判"格式不对"。
+_THEME_NO_RE = re.compile(r"^([A-Za-z]*\d+)-(\d+)$")
 _LITERAL_NO_RE = re.compile(r"^([A-Za-z]+\d+)$")
 _FORM_NO_SEQ_RE = re.compile(r"^T(\d+)$")
 
@@ -921,8 +1086,11 @@ def parse_display_no(value: str) -> tuple[str | None, int | None]:
         return theme.group(1).upper(), int(theme.group(2))
     if _LITERAL_NO_RE.match(text):
         return None, None
+    # Phase 281：把**实际输入**回显出来 —— 用户最常见的是把"表号 + 表名"一起粘进来
+    # （`S2-3 师资队伍`），只说"格式不对"他还会原样再提交一次。
     raise bad_request(
-        "表号格式应为「S9-1」（主题-序号）或「T99」",
+        f"表号「{text}」格式不对：只能填「S9-1」/「14-3」（主题-序号）或「T99」这样的纯表号，"
+        "中文名请填到「表名」",
         ErrorCode.INVALID_PARAMETER,
     )
 
@@ -1039,6 +1207,8 @@ async def create_form(
         form_frequency=payload.form_frequency,
         theme_code=theme_code,
         theme_seq=theme_seq,
+        # Phase 291：建表时可直接挂栏目（否则一律落「未归类」）
+        category_id=int(payload.category_id) if payload.category_id else None,
         status=1,
     )
     session.add(form)
@@ -1118,6 +1288,157 @@ async def update_form(
             meta=meta,
         )
     return await _read_with_topics(session, form)
+
+
+async def replace_fields(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    form_id: int,
+    payload: Any,
+    meta: dict[str, Any],
+) -> FormDetailRead:
+    """改表结构（Phase 294）：整表字段覆盖，**生成新版本**而不是就地改。
+
+    为什么不就地改：字段定义挂在 `archive_form_version` 上，已填报的实例引用的是旧版本
+    （`archive_form_instance.version_id`）。就地改会让历史数据的列对不上；新建版本后
+    "新填的用新结构、老的照旧"，最安全。
+    """
+    form = await form_catalog_repository.get_form(session, form_id)
+    if form is None:
+        raise not_found("表不存在", ErrorCode.NOT_FOUND)
+    fields = list(getattr(payload, "fields", []) or [])
+    if not fields:
+        raise bad_request("至少要有一个字段", ErrorCode.INVALID_PARAMETER)
+
+    versions = list(
+        (
+            await session.scalars(
+                select(ArchiveFormVersion)
+                .where(ArchiveFormVersion.form_id == int(form_id))
+                .order_by(ArchiveFormVersion.version_no.desc())
+            )
+        ).all()
+    )
+    latest = versions[0] if versions else None
+    next_no = (int(latest.version_no) + 1) if latest is not None else 1
+
+    version = ArchiveFormVersion(
+        form_id=int(form_id),
+        version_no=next_no,
+        status=1,
+        template_path=getattr(latest, "template_path", None),
+        remark=f"Phase 294：{principal.username} 在表格配置里改了字段",
+    )
+    session.add(version)
+    await session.flush()
+
+    for order, spec in enumerate(fields, start=1):
+        key = (spec.key or "").strip() or f"f{order}"
+        session.add(
+            ArchiveFormField(
+                version_id=int(version.id),
+                key=key,
+                label=spec.label.strip(),
+                field_type=str(spec.field_type),
+                required=bool(spec.required),
+                options=spec.options,
+                sort_order=order,
+            )
+        )
+    await session.flush()
+    await _audit_form(
+        session,
+        principal=principal,
+        form=form,
+        operation=OperationType.UPDATE,
+        detail={"version_no": next_no, "fields": len(fields)},
+        meta=meta,
+    )
+    return await get_form_detail(session, int(form_id))
+
+
+async def purge_form(
+    session: AsyncSession,
+    *,
+    principal: Principal,
+    form_id: int,
+    meta: dict[str, Any],
+) -> None:
+    """**物理删除**一张表（Phase 290）。
+
+    用户原话：「在表格配置中应该有对表格的增删改功能」——「停用」之外要有真"删"。
+
+    安全前提：**没被任何东西引用**才删。检查：
+    `maintenance_item.form_id`（材料）、`archive_form_instance.form_id`（填报实例）、
+    `maintenance_assignment.form_id`（分配）、`archive_form_pdf`（归档 PDF，按实例）。
+    有引用 → 409，提示改用「停用」，避免历史档案指向空记录。
+    """
+    from sqlalchemy import delete as sa_delete  # noqa: PLC0415
+
+    from app.models.maintenance import MaintenanceAssignment, MaintenanceItem  # noqa: PLC0415
+
+    form = await form_catalog_repository.get_form(session, form_id)
+    if form is None:
+        raise not_found("表不存在", ErrorCode.NOT_FOUND)
+
+    items = int(
+        await session.scalar(
+            select(func.count()).select_from(MaintenanceItem).where(
+                MaintenanceItem.form_id == int(form_id)
+            )
+        )
+        or 0
+    )
+    instances = int(
+        await session.scalar(
+            select(func.count()).select_from(ArchiveFormInstance).where(
+                ArchiveFormInstance.form_id == int(form_id)
+            )
+        )
+        or 0
+    )
+    assignments = int(
+        await session.scalar(
+            select(func.count()).select_from(MaintenanceAssignment).where(
+                MaintenanceAssignment.form_id == int(form_id)
+            )
+        )
+        or 0
+    )
+    used = items + instances + assignments
+    if used:
+        raise conflict(
+            f"该表已被使用（材料 {items} 条 / 填报 {instances} 份 / 分配 {assignments} 项），"
+            "不能删除，只能「停用」——停用后历史档案照旧可读",
+            ErrorCode.DUPLICATE_KEY,
+        )
+
+    before = _form_snapshot(form)
+    version_ids = list(
+        (
+            await session.scalars(
+                select(ArchiveFormVersion.id).where(ArchiveFormVersion.form_id == int(form_id))
+            )
+        ).all()
+    )
+    if version_ids:
+        await session.execute(
+            sa_delete(ArchiveFormField).where(ArchiveFormField.version_id.in_(version_ids))
+        )
+        await session.execute(
+            sa_delete(ArchiveFormVersion).where(ArchiveFormVersion.id.in_(version_ids))
+        )
+    await session.delete(form)
+    await session.flush()
+    await _audit_form(
+        session,
+        principal=principal,
+        form=form,
+        operation=OperationType.DELETE,
+        detail={"before": before, "hard": True},
+        meta=meta,
+    )
 
 
 async def deactivate_form(
@@ -2110,6 +2431,7 @@ async def save_draft(
     errors = validate_content(specs, str(form.form_type), content, strict=False)
     if errors:
         raise bad_request("；".join(errors[:5]), ErrorCode.INVALID_PARAMETER)
+    content = normalize_date_fields(specs, str(form.form_type), content)
     await _ensure_field_attachments_owned(session, instance_id=int(instance.id), content=content)
 
     # Phase 64（phase64 §3.5）：维护档案「填报页直接保存」。

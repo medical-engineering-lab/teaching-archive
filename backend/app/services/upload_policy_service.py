@@ -10,7 +10,7 @@
 **按入口返回**（而不是下发一份「全局」）：将来若 Q1b 定「栏目约束材料链」，
 **只改本模块的取值，形状不变** —— 前端不必再改。
 
-边界（本批不碰）：栏目收窄（等 Q1b）、20MB 数值、`ArchiveDetailDrawer` 的前端取用。
+边界（本批不碰）：栏目收窄（等 Q1b）、50MB 数值、`ArchiveDetailDrawer` 的前端取用。
 口径与判据清点见 `docs/api.md` §2.22 与 `docs/phase116-extension-unification.md`。
 """
 
@@ -34,7 +34,7 @@ async def policy_for(session: AsyncSession, entry: str) -> tuple[list[str], int]
 
     - `material` / `attachment` —— 材料链与表单附件链共用
       `form_attachment_service.validate_upload`：全局 `upload.allowed_extensions`
-      + `MAX_ATTACHMENT_BYTES`（20MB，**代码常量**，Q2 已裁定两层上限合理）。
+      + `MAX_ATTACHMENT_BYTES`（50MB，**代码常量**，Q2 已裁定两层上限合理）。
       两者**当前取值相同**，分开命名是为了将来 Q1b 能只收窄其中一条而形状不变。
     - `amend` —— 归档后修改申请附件走 `archive_service.request_amend` →
       `file_service.store_upload`：全局白名单 + 全局 `upload.max_file_size`
@@ -75,10 +75,29 @@ async def policy_for(session: AsyncSession, entry: str) -> tuple[list[str], int]
     )
 
 
+async def policy_for_purpose(
+    session: AsyncSession, purpose: str | None
+) -> tuple[list[str], int] | None:
+    """按「材料用途」取上传策略（2026-12-23）。
+
+    当前只有 `evidence`（表29 佐证材料行）：只收 zip / rar / 7z，体积上限单独放宽
+    （`EVIDENCE_MAX_BYTES` = 100MB，2026-12-23 用户口径：佐证单文件上限 100MB）。
+    其它用途返回 None，由上传策略端点回落全局那套。
+    """
+    key = (purpose or "").strip().lower()
+    if key in ("evidence", "evidence_material"):
+        return (
+            sorted(form_attachment_service.EVIDENCE_EXTENSIONS),
+            form_attachment_service.EVIDENCE_MAX_BYTES,
+        )
+    return None
+
+
 __all__ = [
     "ENTRIES",
     "ENTRY_AMEND",
     "ENTRY_ATTACHMENT",
     "ENTRY_MATERIAL",
     "policy_for",
+    "policy_for_purpose",
 ]

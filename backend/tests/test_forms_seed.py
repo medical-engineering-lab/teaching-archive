@@ -58,10 +58,10 @@ def test_form_no_mapping() -> None:
 
 
 def test_catalog_covers_all_85_tables() -> None:
-    """目录条目 = seed_demo 的全部 T* 子栏目（81 张），类型在六类枚举内。"""
+    """目录条目 = seed_demo 的全部 T* 子栏目（82 张：81 原有 + T02 拆成 T02-1/T02-2 净 +1），类型在六类枚举内。"""
     entries = catalog_entries()
     valid_types = {str(v) for v in FormType}
-    assert len(entries) == 81
+    assert len(entries) == 82
     nos = [e["form_no"] for e in entries]
     assert len(nos) == len(set(nos)), "表号必须唯一"
     assert "18-1" in nos and "1" in nos and "85-2" in nos
@@ -75,7 +75,9 @@ def test_form_type_overrides_match_user_classification() -> None:
     assert form_type_for("18-1") == str(FormType.SEMESTER_TABLE)
     assert form_type_for("1") == str(FormType.DOC)
     assert form_type_for("11") == str(FormType.MATRIX)
-    assert form_type_for("79-1") == str(FormType.COMPOSITE)
+    # Phase 258/262：79-1、79-2、77 都按用户口径并入重复表（综合型暂无实际表单）
+    assert form_type_for("79-1") == str(FormType.REPEATING)
+    assert form_type_for("77") == str(FormType.REPEATING)
     assert form_type_for("23") == str(FormType.RICH)
     # 未点名 → 默认重复表
     assert form_type_for("69") == str(FormType.REPEATING)

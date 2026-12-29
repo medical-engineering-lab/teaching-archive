@@ -13,6 +13,7 @@ from app.models.archive import (
     ArchiveVersion,
     ArchiveViewGrant,
 )
+from app.models.archive_check import CHECK_LEVEL_LABELS, CHECK_LEVELS, ArchiveCheckScore
 from app.models.base import (
     Base,
     SoftDeleteMixin,
@@ -116,6 +117,9 @@ __all__ = [
     "ArchiveAnnualTask",
     "ArchiveAnnualTaskItem",
     "Archive",
+    "ArchiveCheckScore",
+    "CHECK_LEVELS",
+    "CHECK_LEVEL_LABELS",
     "ArchiveFile",
     "ArchiveMember",
     "ArchiveMemberAttachment",

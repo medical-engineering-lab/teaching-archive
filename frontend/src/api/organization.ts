@@ -3,6 +3,8 @@ import type { ApiEnvelope, PageData } from './types'
 
 /** 组织节点（学院/教研室共用 department 表）。 */
 export interface OrgNode {
+  /** Phase 307：COLLEGE 院系 / TEACHING 教研室 / FUNCTIONAL 职能部门 */
+  kind?: string | null
   id: number
   parent_id: number | null
   name: string
@@ -50,10 +52,21 @@ export async function listColleges(keyword?: string): Promise<OrgNode[]> {
   return unwrap(response.data).items
 }
 
-export async function listRooms(collegeId?: number, keyword?: string): Promise<OrgNode[]> {
+/**
+ * 教研室列表。
+ *
+ * Phase 307：第三个参数 `kind` 用来区分**教研室**（`TEACHING`）与**职能部门**（`FUNCTIONAL`）。
+ * 「教研室档案」相关的地方（筛选、分配、项目下发、维护档案）一律传 `TEACHING`，
+ * 职能部门只在「下发对象 / 人员与组织」里出现。
+ */
+export async function listRooms(
+  collegeId?: number,
+  keyword?: string,
+  kind?: 'TEACHING' | 'FUNCTIONAL',
+): Promise<OrgNode[]> {
   // 后端 page_size 上限为 100（超出返回 422）；下拉候选失败可容忍，不弹全局提示
   const response = await http.get<ApiEnvelope<PageData<OrgNode>>>('/rooms', {
-    params: { college_id: collegeId, keyword, page: 1, page_size: 100 },
+    params: { college_id: collegeId, keyword, kind, page: 1, page_size: 100 },
     silent: true,
   })
   return unwrap(response.data).items
@@ -74,6 +87,8 @@ export async function fetchUsersPage(params: {
   status?: number
   page?: number
   page_size?: number
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 } = {}): Promise<PageData<UserRow>> {
   // 下拉候选/远程搜索：失败可容忍，不弹全局错误提示
   const response = await http.get<ApiEnvelope<PageData<UserRow>>>('/users', { params, silent: true })

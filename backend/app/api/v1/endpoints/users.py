@@ -76,6 +76,8 @@ async def list_users(
     department_id: int | None = Query(None, ge=1),
     role_id: int | None = Query(None, ge=1),
     role_code: str | None = Query(None, max_length=64, description="角色编码过滤，如 COLLEGE_ADMIN"),
+    sort_by: str = Query("id", max_length=32, description="排序字段，见 user_repository.SORTABLE_USER_COLUMNS"),
+    sort_order: str = Query("asc", pattern="^(asc|desc)$"),
     page_info: tuple[int, int] = Depends(pagination_params),
     session=Depends(get_session),
     principal: Principal = Depends(_view_checker),
@@ -92,6 +94,8 @@ async def list_users(
         role_code=role_code,
         page=page,
         page_size=page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     return paginated([item.model_dump() for item in items], total, page, page_size)
 

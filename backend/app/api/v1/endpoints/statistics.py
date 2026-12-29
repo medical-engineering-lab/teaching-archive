@@ -225,6 +225,8 @@ async def maintenance_teachers(
     college_id: int | None = Query(None, ge=1),
     department_id: int | None = Query(None, ge=1),
     keyword: str | None = Query(None, max_length=50),
+    sort_by: str = Query("user_id", max_length=32),
+    sort_order: str = Query("asc", pattern="^(asc|desc)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(20, ge=1, le=100),
     session=Depends(get_session),
@@ -239,6 +241,8 @@ async def maintenance_teachers(
         keyword=keyword,
         page=page,
         page_size=page_size,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
     return success(data)
 

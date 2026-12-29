@@ -517,10 +517,11 @@ describe('Phase 161 §5：页面不再各自订阅（迁移范围守卫）', () 
     expect(archives).toMatch(/refreshOnActivate[\s\S]{0,900}?detailAction\.ensureFresh\(\)/)
   })
 
-  it('教师页 keep-alive 回来时，列表与审核人文案都按 TTL 补', () => {
+  it('教师页 keep-alive 回来时，两条数据源都按 TTL 补', () => {
     const teacher = stripComments(migrated['components/TeacherArchiveTabs.vue'])
-    expect(teacher).toMatch(/refreshIfStale[\s\S]{0,400}?itemsQuery\.ensureFresh\(\)/)
-    expect(teacher).toMatch(/refreshIfStale[\s\S]{0,400}?reviewersQuery\.ensureFresh\(\)/)
+    // Phase 244：四页签合并后只剩两条数据源（档案 + 材料），审核人文案随 `fetchMyReviewers` 下线
+    expect(teacher).toMatch(/refreshIfStale[\s\S]{0,400}?archivesQuery\.isStale\(\)/)
+    expect(teacher).toMatch(/refreshIfStale[\s\S]{0,400}?itemsQuery\.isStale\(\)/)
   })
 
   it('`MainLayout` 里挂了全局绑定（只一次）', () => {

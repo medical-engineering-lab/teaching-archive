@@ -45,6 +45,8 @@ class TokenPayload:
     issued_at: int
     expires_at: int
     password_version: int
+    #: 单点登录会话 id；旧令牌没有该声明时为 None（兼容灰度期）。
+    session_id: str | None = None
 
 
 def hash_password(password: str) -> str:
@@ -75,6 +77,7 @@ def create_access_token(
     user_id: int,
     password_version: int,
     expires_in: int | None = None,
+    session_id: str | None = None,
 ) -> str:
     """签发 Access Token。
 
@@ -94,6 +97,7 @@ def create_access_token(
         "nbf": now,
         "exp": now + ttl,
         "pwd": password_version,
+        "sid": session_id,
     }
     return jwt.encode(payload, settings.JWT_SECRET, algorithm=settings.JWT_ALGORITHM)
 
@@ -129,6 +133,7 @@ def decode_access_token(token: str) -> TokenPayload:
             issued_at=int(payload["iat"]),
             expires_at=int(payload["exp"]),
             password_version=int(payload.get("pwd", 0)),
+            session_id=(str(payload["sid"]) if payload.get("sid") else None),
         )
     except (KeyError, ValueError, TypeError) as exc:
         raise BusinessError(ErrorCode.UNAUTHORIZED, "令牌载荷缺失", 401) from exc
@@ -168,7 +173,10 @@ def set_auth_cookies(
 ) -> None:
     """写入 Refresh（HttpOnly）与 CSRF（可读）Cookie；Secure 在生产强制开启。"""
     settings = get_settings()
-    secure = settings.COOKIE_SECURE or settings.is_production
+    # 生产默认强制 Secure；显式放行内网明文 HTTP 时（ALLOW_INSECURE_HTTP）退回 COOKIE_SECURE 的值
+    secure = settings.COOKIE_SECURE or (
+        settings.is_production and not settings.ALLOW_INSECURE_HTTP
+    )
     response.set_cookie(
         key=REFRESH_COOKIE,
         value=refresh_secret,

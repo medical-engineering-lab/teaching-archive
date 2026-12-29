@@ -30,11 +30,11 @@ let expiredNoticeShown = false
  * **不调用后端 `/auth/logout`**（Phase 184）：Refresh Cookie 可能只是这张标签页
  * 没刷新到而已，真撤销会连带把其他标签页踢下线。
  */
-function forceRelogin(options: { notify: boolean }): void {
+function forceRelogin(options: { notify: boolean; message?: string }): void {
   authStore.reset()
   if (options.notify && !expiredNoticeShown) {
     expiredNoticeShown = true
-    ElMessage.warning(AUTH_EXPIRED_MESSAGE)
+    ElMessage.warning(options.message ?? AUTH_EXPIRED_MESSAGE)
   }
   const current = router.currentRoute.value
   if (current.path !== '/login') {
@@ -58,8 +58,11 @@ installAuthSession({
     authStore.applyAccessToken(token, expiresIn)
   },
   onSessionEnded: (reason) => {
-    // 主动退出不提示「登录状态已失效」，其余（Cookie 过期 / 被撤销）才提示
-    forceRelogin({ notify: reason === 'expired' })
+    // 主动退出不提示；被另一终端挤下线要给专属文案，其余按登录失效处理
+    forceRelogin({
+      notify: reason !== 'logout',
+      message: reason === 'replaced' ? '该账号已在其他终端登录，请重新登录' : undefined,
+    })
   },
 })
 

@@ -49,6 +49,25 @@ vi.mock('@/api/business', () => ({
   })),
   fetchMyTasks: vi.fn(async () => ({ review_items: [], review_archives: [] })),
 }))
+vi.mock('@/api/archives', () => ({
+  // Phase 245：教师指标卡与「待我处理」改读「我负责的项目档案」，工作台会真发这条查询
+  searchArchives: vi.fn(async () => ({ items: [], total: 0 })),
+  // Phase 246：管理角色四卡改读档案状态汇总（与档案中心同一套筛选条件）
+  fetchArchiveStatusSummary: vi.fn(async () => ({
+    year: 2027,
+    archive_type: null,
+    total: 0,
+    draft: 0,
+    submitted: 0,
+    archived: 0,
+    unarchived: 0,
+  })),
+}))
+vi.mock('@/api/admin', () => ({
+  listAcademicYears: vi.fn(async () => [
+    { id: 3, start_year: 2027, end_year: 2028, label: '2027-2028', is_current: true, status: 1 },
+  ]),
+}))
 vi.mock('@/api/maintenance', () => ({
   fetchMaintenanceOverview: vi.fn(async () => null),
   getMyMaintenanceSummary: vi.fn(async () => ({
@@ -76,9 +95,13 @@ vi.mock('@/api/notifications', () => ({
 vi.mock('@/utils/maintenanceStatus', () => ({
   batchStatusLabel: () => '',
   batchStatusTag: () => 'info',
+  maintenanceCardStateLabel: () => '待填报',
   maintenanceStatusLabel: () => '',
   maintenanceStatusTag: () => 'info',
+  // Phase 245：`utils/myArchives` 会调它算状态桶 —— mock 里漏了就是 undefined 调用
+  resolveArchiveStatBucket: () => 'todo',
   termLabel: (year: number) => `${year}-${Number(year) + 1}`,
+  termWord: () => '全学年',
 }))
 vi.mock('@/stores/auth', () => ({
   useAuthStore: () => ({ roles: state.roles, hasPermission: () => true }),

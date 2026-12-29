@@ -51,6 +51,8 @@ export async function listOperationLogs(params: {
   end_time?: string
   page?: number
   page_size?: number
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 } = {}): Promise<PageData<OperationLogRow>> {
   const response = await http.get<ApiEnvelope<PageData<OperationLogRow>>>('/operation-logs', {
     params,
@@ -71,6 +73,8 @@ export async function listLoginLogs(params: {
   end_time?: string
   page?: number
   page_size?: number
+  sort_by?: string
+  sort_order?: 'asc' | 'desc'
 } = {}): Promise<PageData<LoginLogRow>> {
   const response = await http.get<ApiEnvelope<PageData<LoginLogRow>>>('/login-logs', { params })
   return unwrap(response.data)
