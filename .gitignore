@@ -62,3 +62,6 @@ Thumbs.db
 # backend/fonts/*.ttc
 # backend/fonts/*.ttf
 # backend/fonts/*.otf
+
+# 本机运维启动脚本（含本地/服务器路径与管理员口令回显），仅本机使用，不进公开仓库
+scripts/

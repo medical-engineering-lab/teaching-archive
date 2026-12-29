@@ -6,7 +6,7 @@ directory`，而 `psql -h /var/run/postgresql` 正常），历史上还出现过
 
 ```text
 导出（本机 WSL，需先起 PostgreSQL）：
-  /opt/tams/venv/bin/python backend/scripts/db_transfer_json.py --export /mnt/h/档案/tmp/dbmig
+  venv/bin/python backend/scripts/db_transfer_json.py --export tmp/dbmig
 
 导入（目标机 backend 容器内，先 alembic upgrade head）：
   docker compose exec -e PYTHONPATH=/app backend \

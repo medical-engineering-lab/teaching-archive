@@ -68,7 +68,7 @@ class _StubSession:
 USERS: dict[int, tuple[str, str | None]] = {
     179: ("079054", "邢开原"),
     180: ("079055", None),  # 账号没填真名 → 应回落到 username
-    35: ("院系管理员", "李建国"),
+    35: ("院系管理员", "院系管理员A"),
 }
 
 
@@ -147,7 +147,7 @@ async def test_uploader_then_created_by_are_last_resorts() -> None:
     """负责人空 → 建档人；建档人也空 → 实例创建人（至少不打出「—」）。"""
     archive = SimpleNamespace(responsible_user_id=None, uploader_id=35)
     uid, name = await fps.resolve_filler(_StubSession(archive), instance=_instance())
-    assert (uid, name) == (35, "李建国")
+    assert (uid, name) == (35, "院系管理员A")
 
     archive_none = SimpleNamespace(responsible_user_id=None, uploader_id=None)
     uid2, name2 = await fps.resolve_filler(

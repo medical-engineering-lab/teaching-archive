@@ -62,7 +62,7 @@ function archive(partial: Record<string, unknown>): Record<string, unknown> {
     department_name: '计算机应用教研室',
     year: 2027,
     responsible_user_id: 7,
-    responsible_name: '么建欣',
+    responsible_name: '教师A',
     uploader_id: null,
     uploader_name: null,
     task_item_id: null,

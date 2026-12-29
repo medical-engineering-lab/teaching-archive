@@ -82,7 +82,7 @@ def _archive(**overrides: Any) -> Archive:
     values: dict[str, Any] = {
         "id": ARCHIVE_ID,
         "name": "学院、教研室历届负责人",
-        "archive_no": "M-C-JX-R-JX-RJ-2-202700-030546",
+        "archive_no": "M-C-JX-R-JX-RJ-2-202700-TEST001",
         "category_id": 12,
         "college_id": COLLEGE_ID,
         "department_id": DEPT_ID,

@@ -41,7 +41,7 @@ describe('Phase 345：登录页去掉测试账号快捷登录', () => {
     expect(VIEW).not.toContain('QUICK_PASSWORD')
     expect(VIEW).not.toContain('onQuickLogin')
     // 真实姓名/工号不该再硬编码在这个文件里
-    expect(VIEW).not.toContain('030546')
+    expect(VIEW).not.toContain('TEST001')
     expect(VIEW).not.toContain('079059')
   })
 

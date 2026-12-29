@@ -24,8 +24,8 @@ def _text(rel: str) -> str:
 
 def test_shared_ref_accepted_by_collect_attachment_ids() -> None:
     """同一份 PDF 被 6 行引用（合集）→ collect_attachment_ids 仍只返回一个 id（归属校验通过）。"""
-    ref = {"attachment_id": 137, "file_name": "2025-2026学年第一学期+刘跃娟.pdf", "file_size": 15374818}
-    content = {"rows": [{"col7": "刘跃娟", "col8": dict(ref)} for _ in range(6)]}
+    ref = {"attachment_id": 137, "file_name": "sample-合集.pdf", "file_size": 15374818}
+    content = {"rows": [{"col7": "教师A", "col8": dict(ref)} for _ in range(6)]}
     assert fa.collect_attachment_ids(content) == {137}
 
 

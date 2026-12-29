@@ -38,7 +38,7 @@ def _ctx() -> RebuildContext:
         college_name="计算机学院",
         super_id=4,
         reviewer_id=7,
-        reviewer_name="李建国",
+        reviewer_name="测试审核人",
         academic_end={year: dt.date(year, 8, 31) for year in (2024, 2025, 2026)},
     )
 

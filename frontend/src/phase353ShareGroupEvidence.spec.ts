@@ -28,17 +28,17 @@ function source(rel: string): string {
 }
 
 const ROWS = [
-  { col7: '刘跃娟', col8: null },
-  { col7: '刘跃娟', col8: null },
-  { col7: '刘跃娟', col8: null },
-  { col7: '臧懿锌', col8: null },
-  { col7: '臧懿锌', col8: null },
-  { col7: '刘跃娟', col8: null }, // 不连续 → 另起一组
+  { col7: '教师A', col8: null },
+  { col7: '教师A', col8: null },
+  { col7: '教师A', col8: null },
+  { col7: '教师B', col8: null },
+  { col7: '教师B', col8: null },
+  { col7: '教师A', col8: null }, // 不连续 → 另起一组
 ]
 
 describe('Phase 353 §1 shareGroupKeyOf：分组键取值', () => {
   it('字符串/数字转字符串并 trim；空值 → 空串（不参与共享）', () => {
-    expect(shareGroupKeyOf({ col7: '刘跃娟 ' }, 'col7')).toBe('刘跃娟')
+    expect(shareGroupKeyOf({ col7: '教师A ' }, 'col7')).toBe('教师A')
     expect(shareGroupKeyOf({ col7: 12 }, 'col7')).toBe('12')
     expect(shareGroupKeyOf({ col7: null }, 'col7')).toBe('')
     expect(shareGroupKeyOf({ col7: '   ' }, 'col7')).toBe('')
@@ -52,7 +52,7 @@ describe('Phase 353 §1 shareGroupKeyOf：分组键取值', () => {
 })
 
 describe('Phase 353 §2 contiguousShareGroup：连续同组区间', () => {
-  it('第 1 行 → [0,2]（刘跃娟 3 行）；第 4 行 → [3,4]（臧懿锌 2 行）', () => {
+  it('第 1 行 → [0,2]（教师A 3 行）；第 4 行 → [3,4]（教师B 2 行）', () => {
     expect(contiguousShareGroup(ROWS, 0, 'col7')).toEqual({ start: 0, end: 2 })
     expect(contiguousShareGroup(ROWS, 3, 'col7')).toEqual({ start: 3, end: 4 })
   })
@@ -62,7 +62,7 @@ describe('Phase 353 §2 contiguousShareGroup：连续同组区间', () => {
   })
 
   it('分组键为空 / 越界 → null（不参与共享）', () => {
-    const rows = [{ col7: '' }, { col7: null }, { col7: '刘跃娟' }]
+    const rows = [{ col7: '' }, { col7: null }, { col7: '教师A' }]
     expect(contiguousShareGroup(rows, 0, 'col7')).toBeNull()
     expect(contiguousShareGroup(rows, 1, 'col7')).toBeNull()
     expect(contiguousShareGroup(rows, 9, 'col7')).toBeNull()

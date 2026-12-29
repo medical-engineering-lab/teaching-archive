@@ -68,8 +68,8 @@ class _CaptureSession:
 def _principal() -> Principal:
     return Principal(
         user_id=170,
-        username="030546",
-        real_name="刘跃娟",
+        username="TEST001",
+        real_name="测试教师",
         college_id=1,
         department_id=2,
         roles=("DEPARTMENT_ADMIN",),

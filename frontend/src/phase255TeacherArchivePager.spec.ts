@@ -58,7 +58,7 @@ function archive(id: number, year: number): Record<string, unknown> {
     department_name: '计算机应用教研室',
     year,
     responsible_user_id: 7,
-    responsible_name: '么建欣',
+    responsible_name: '教师A',
     uploader_id: null,
     uploader_name: null,
     task_item_id: null,

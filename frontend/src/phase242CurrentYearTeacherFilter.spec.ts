@@ -78,7 +78,7 @@ describe('当期档案筛选：负责人（Phase 242）', () => {
 
   it('按负责人：只留该教师负责的档案', () => {
     const rows = [
-      row({ id: 1, responsible_user_id: 11, responsible_name: '么建欣' }),
+      row({ id: 1, responsible_user_id: 11, responsible_name: '教师A' }),
       row({ id: 2, responsible_user_id: 12, responsible_name: '张三' }),
       row({ id: 3, responsible_user_id: null }),
     ]
