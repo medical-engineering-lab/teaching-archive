@@ -3,8 +3,8 @@
 Teaching Archive Management System —— 面向高校学院、教研室与教师的教学档案管理系统。
 覆盖档案目录管理、责任管理、年度（学年）任务管理、文件版本管理、PDF 转换与预览、统计分析和后端强制的权限控制。
 
-> 当前进度：**Phase 0-15 全部完成**（设计基线 → 项目初始化 → 数据库 → 认证权限 → 组织 → 人员角色 → 栏目 → 年度任务 → 档案 → 文件服务 → PDF 转换 → 预览打印 → 统计 Dashboard → 日志审计 → 测试加固 → 部署运维）。
-> 设计基线见 [`docs/`](docs/README.md)，实施进度见 [`docs/roadmap.md`](docs/roadmap.md) 第 6 节。
+> 本仓库是**不含业务数据的空系统代码**：只包含源代码、空表模板、数据库迁移与自动化测试，
+> 不含用户账号、业务档案、上传附件、真实口令或部署记录。首次初始化后需自行配置栏目与组织。
 
 ## 技术栈
 
@@ -19,16 +19,20 @@ Teaching Archive Management System —— 面向高校学院、教研室与教�
 ## 目录结构
 
 ```text
-backend/              FastAPI 应用（api / services / repositories / models / schemas / workers / core）
-  migrations/         Alembic 迁移
-  scripts/            init_db / cleanup_orphans / archive_logs
-  tests/              pytest 用例（234+ 项；集成用例需 PostgreSQL）
-frontend/             Vue 3 应用（api / stores / router / layouts / views / components / utils）
-  e2e/                Playwright E2E 脚手架（主链路 + 越权反向，部署环境执行）
-deployment/           Nginx 配置（开发版 / 生产版）
-scripts/              backup.sh / restore.sh（数据库 + 存储备份恢复）
-storage/              受控文件存储（original / pdf / temp / quarantine / archive / trash）
-docs/                 设计基线文档
+backend/
+  app/                 FastAPI 应用（api / core / models / repositories / schemas / services / workers）
+  migrations/versions/ Alembic 迁移（0001 ~ 0070）
+  scripts/             初始化与模板工具（init_db / build_* / db_transfer_json / set_form37_* 等）
+  templates/category/  栏目空表模板（docx）
+  tests/               pytest 用例
+frontend/
+  src/                 Vue 3 源码（api / components / composables / router / stores / utils / views）
+  public/help/         系统内置帮助文档（4 份 docx，供前端「帮助下载」使用）
+  e2e/                 Playwright E2E 脚手架
+deployment/nginx/      Docker Compose 挂载的 Nginx 配置（nginx.conf / nginx.prod.conf）
+docker-compose.yml      本地开发编排
+docker-compose.prod.yml 生产编排
+.env.example            环境变量模板（复制为 .env 并修改后再启动）
 ```
 
 分层约束：`API -> Service -> Repository -> Model`。SQL 只允许出现在 Repository 或专用统计模块，Repository 不做权限决策。
@@ -38,33 +42,29 @@ docs/                 设计基线文档
 - Python 3.13（本地开发建议虚拟环境）
 - Node.js 22
 - PostgreSQL 16 与 Redis 7
-- Docker 与 Docker Compose（生产部署必需）
+- Docker 与 Docker Compose（容器部署必需）
 
-## 生产部署（全新主机一键启动）
+## 快速启动（Docker Compose）
 
 ```bash
-# 1. 准备环境变量（必须显式修改以下项后再启动）
+# 1. 准备环境变量（必须显式修改标了「必改」的项）
 cp .env.example .env
-#   JWT_SECRET=<64+ 字符强随机串>
-#   POSTGRES_PASSWORD=<强口令>
-#   INITIAL_ADMIN_USERNAME / INITIAL_ADMIN_PASSWORD=<初始管理员>
+#   POSTGRES_PASSWORD / JWT_SECRET / INITIAL_ADMIN_USERNAME / INITIAL_ADMIN_PASSWORD / CORS_ORIGINS
 
 # 2. 构建并启动全部服务（postgres/redis/backend/worker/beat/frontend/nginx）
 docker compose -f docker-compose.prod.yml up -d --build
 
-# 3. 数据库迁移与幂等初始化（43 权限 / 4 角色 / 25 配置 / 学年 / 初始管理员）
+# 3. 数据库迁移与幂等初始化（72 权限 / 5 角色 / 22 配置 / 学年 / 初始管理员）
 docker compose -f docker-compose.prod.yml exec backend python scripts/init_db.py
 
-# 3.5（可选，演示环境）灌入真实业务栏目树：9 大类 + 85 表子栏目 + 组织 + 教师 + 任务
-docker compose -f docker-compose.prod.yml exec backend python scripts/seed_demo.py --with-archives
-
 # 4. 验收
-#    - http://<host>/health 返回 alive
-#    - http://<host>/api/v1/system/health 返回 db/redis/storage 状态
+#    - /health 返回 alive
+#    - /api/v1/system/health 返回 db/redis/storage 状态
 #    - 登录初始管理员（must_change_password=true，首登强制改密）
-#    - 上传 docx → 秒级返回 pending → worker 生成 PDF → 预览/下载/打印
-#    - 重启 backend 后任务不丢失（Redis 队列 + acks_late + 超时回收）
+#    - 上传 docx → 返回 pending → worker 生成 PDF → 预览/下载/打印
 ```
+
+初始化后栏目、档案、表单实例均为空，需按实际业务在「系统配置」中建立栏目、组织与任务。
 
 服务说明：
 
@@ -76,51 +76,22 @@ docker compose -f docker-compose.prod.yml exec backend python scripts/seed_demo.
 | frontend | `frontend/Dockerfile`（node build → nginx 托管 dist） | 静态 SPA |
 | nginx | `deployment/nginx/nginx.prod.conf` | 入口：静态资源 + `/api` 反代，`/storage` 拒绝 |
 
-本地开发版 `docker-compose.yml`（dev server + 源码挂载）保留，见下文「快速开始」。
-
-## 备份与恢复
-
-```bash
-# 备份（pg_dump 自定义格式 + storage 卷 tar，保留最近 14 份）
-BACKUP_KEEP=14 scripts/backup.sh
-
-# 恢复（覆盖目标库与 storage 卷——先在隔离环境演练！）
-scripts/restore.sh backups/db/tams-db-<ts>.dump backups/storage/tams-storage-<ts>.tar.gz
-```
-
-只读验收清单（`deployment.md` §13 第 8 条）：档案数核对 → 抽样文件 SHA-256 与
-`archive_file.sha256` 一致 → 确认完整后再恢复写入。
-
-## 日志归档
-
-```bash
-cd backend
-python scripts/archive_logs.py                            # dry-run 报告
-python scripts/archive_logs.py --retention-days 365 --execute
-```
-
-按 `created_at` 将超过保留期的操作/登录日志导出 JSONL 到 `storage/archive/logs/`
-（随 storage 备份一并归档），`--execute` 时删除库中原行；归档字段集稳定
-（Q22），冷热划分与保留期调整无需改模型。detail 沿用读侧兜底脱敏。
+本地开发版 `docker-compose.yml`（dev server + 源码挂载）使用 `deployment/nginx/nginx.conf`。
 
 ## 环境变量
 
-完整样例见 [`.env.example`](.env.example)。敏感值（JWT Secret、数据库口令、对象存储密钥）只允许来自环境变量或 Secret Manager，禁止写入代码、镜像、文档和 `system_config` 配置表。
+完整样例见 [`.env.example`](.env.example)。敏感值（JWT Secret、数据库口令、对象存储密钥）只允许来自环境变量或 Secret Manager，禁止写入代码、镜像与文档。
 
 ## 常用命令
 
 | 位置 | 命令 | 说明 |
 |---|---|---|
-| backend | `pytest --cov=app` | 测试 + 覆盖率（本地阈值见 `pyproject.toml`，CI 80） |
-| backend | `ruff check app tests scripts` | 静态检查 |
+| backend | `pytest` | 单元测试与契约测试 |
+| backend | `ruff check app tests` | 静态检查 |
 | backend | `mypy app` | 类型检查 |
-| backend | `alembic upgrade head` | 应用迁移 |
-| backend | `python scripts/cleanup_orphans.py` | 孤儿对象清理（默认 dry-run） |
+| backend | `alembic upgrade head` | 应用数据库迁移 |
+| backend | `python scripts/init_db.py` | 幂等初始化权限、角色、配置与初始管理员 |
 | frontend | `npm run dev` | 开发服务器 |
 | frontend | `npm run build` | 类型检查并构建 |
 | frontend | `npm run test` | Vitest 单测 |
 | frontend | `npm run test:e2e` | Playwright E2E（需完整栈） |
-
-## 文档
-
-设计基线文档位于 [`docs/`](docs/README.md)，任何新表、新权限、新端点或新路由都应先更新设计再改代码。
